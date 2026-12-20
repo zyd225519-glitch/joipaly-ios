@@ -77,11 +77,25 @@ final class GameStore: ObservableObject {
             .replacingOccurrences(of: ".apk", with: "")
         if name.isEmpty { name = "Game" }
 
+        let port = allocatePort(seed: id)
         let game = Game(id: id, name: name, engine: engine, directory: dest,
-                        entry: entry, addedAt: Date())
+                        entry: entry, addedAt: Date(), serverPort: port)
         games.append(game)
         save()
         return game
+    }
+
+    private func allocatePort(seed: UUID) -> UInt16 {
+        var h: UInt32 = 2166136261
+        for b in seed.uuidString.utf8 {
+            h = (h ^ UInt32(b)) &* 16777619
+        }
+        let used = Set(games.compactMap { $0.serverPort })
+        for i in 0..<200 {
+            let p = UInt16(21000 + Int((h &+ UInt32(i)) % 18000))
+            if !used.contains(p) { return p }
+        }
+        return 25000
     }
 
     func delete(_ game: Game) {
@@ -117,20 +131,20 @@ final class GameStore: ObservableObject {
 
     // MARK: - 引擎识别
 
-    /// 在解压目录里找 index.html。优先 www 目录，再取最浅的。
+    /// 在解压目录里找 index.html。优先 www 目录，再取最浅的；返回相对入口文件路径。
     private func detectEntry(in root: URL) -> String? {
-        var best: (String, Int)? = nil
+        var best: (entry: String, depth: Int, isWww: Bool)? = nil
 
-        func consider(_ dir: URL, _ rel: String) {
+        func consider(_ dir: URL, _ relDir: String) {
             guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("index.html").path) else { return }
-            let depth = rel.split(separator: "/").count
-            let isWww = rel.hasSuffix("www") || rel == "www"
-            guard let cur = best else { best = (rel, depth); return }
-            let curWww = cur.0.hasSuffix("www") || cur.0 == "www"
-            if isWww && !curWww {
-                best = (rel, depth)
-            } else if isWww == curWww && depth < cur.1 {
-                best = (rel, depth)
+            let depth = relDir.split(separator: "/").count
+            let isWww = relDir == "www" || relDir.hasSuffix("/www")
+            let entry = relDir.isEmpty ? "index.html" : relDir + "/index.html"
+            guard let cur = best else { best = (entry, depth, isWww); return }
+            if isWww && !cur.isWww {
+                best = (entry, depth, isWww)
+            } else if isWww == cur.isWww && depth < cur.depth {
+                best = (entry, depth, isWww)
             }
         }
 
@@ -150,11 +164,11 @@ final class GameStore: ObservableObject {
 
         consider(root, "")
         walk(root, "", 0)
-        return best?.0
+        return best?.entry
     }
 
     private func detectEngine(directory: URL, entry: String) -> String? {
-        let base = directory.appendingPathComponent(entry)
+        let base = directory.appendingPathComponent(entry).deletingLastPathComponent()
         // RPG Maker MV：js/rpg_core.js + js/plugins.js
         if fileExists(base, "js/rpg_core.js") || fileExists(base, "js/plugins.js") {
             return "rpgmv"
