@@ -68,6 +68,17 @@ ModManager.loadMods(mods)
 - 原 ModManager 的 Mod 管理 UI 不提供；要关 Mod 可在长按菜单关闭 Mod 兼容模式（会走回原版 ModManager，通常仍卡启动）
 - 特殊 ModManager 版本、非 `js/modManager.js` 路径需要在检测/桥接里加适配
 
+## 辅助键盘 / 游戏轮盘（v0.2.5）
+
+所有 HTML5 / RPG Maker MV / MZ / Tyrano 游戏的播放器左下角有两个悬浮按钮：
+
+- **辅助键盘**：屏幕键盘面板，包含 Esc、Tab、Shift、Ctrl、Alt、空格、回车、退格、F1–F12、PgUp、PgDn、Home、End、方向键、Z/X/Q/W；按住可持续生效
+- **游戏轮盘**：拖动圆盘选择八方向（合成方向键），中心 OK 相当于回车；下方有 Esc / Shift / Tab / 回车 快捷按钮
+- 按钮通过 `WKUserScript` 注入的 `window.__gbKeyDown/__gbKeyUp/__gbTap` 向页面派发合成 `keydown`/`keyup`，同时带 `key`、`code`、`keyCode`、`which` 和修饰键状态
+- 页面失焦、切换面板或退出播放器时会释放所有按住的键，避免卡键
+- 每个游戏可单独开关：游戏库长按游戏 → **关闭/开启辅助键盘**、**关闭/开启游戏轮盘**；两个都关时播放器无悬浮按钮
+- 该浮层仅用于 HTML5 系播放器；Ren'Py 原生模式暂未加入
+
 ## 使用
 
 1. 把游戏打包成 zip（或直接选 apk，APK 本质是 zip，解压后自动找 `www/` 或 `assets/www/`）。

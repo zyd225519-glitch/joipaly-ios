@@ -23,18 +23,24 @@ struct AssistKeySpec: Identifiable {
 struct AssistDock: View {
     @Binding var active: AssistPanel
     let controller: WebController
+    var showsKeyboard: Bool = true
+    var showsWheel: Bool = true
 
     var body: some View {
         HStack(spacing: 10) {
-            AssistDockButton(systemImage: "keyboard",
-                             active: active == .keyboard,
-                             label: "辅助键盘") {
-                active = active == .keyboard ? .none : .keyboard
+            if showsKeyboard {
+                AssistDockButton(systemImage: "keyboard",
+                                 active: active == .keyboard,
+                                 label: "辅助键盘") {
+                    active = active == .keyboard ? .none : .keyboard
+                }
             }
-            AssistDockButton(systemImage: "gamecontroller.fill",
-                             active: active == .wheel,
-                             label: "游戏轮盘") {
-                active = active == .wheel ? .none : .wheel
+            if showsWheel {
+                AssistDockButton(systemImage: "gamecontroller.fill",
+                                 active: active == .wheel,
+                                 label: "游戏轮盘") {
+                    active = active == .wheel ? .none : .wheel
+                }
             }
         }
     }

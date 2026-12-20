@@ -15,6 +15,9 @@ struct Game: Identifiable, Codable, Hashable {
     var serverPort: UInt16? = nil
     /// nil = 自动识别；true/false = 用户手动开关。用于 Karryn's Prison 这类带 ModManager 的 MV 游戏。
     var modCompat: Bool? = nil
+    /// 每个游戏独立的辅助浮层开关；nil 表示默认开启。
+    var assistKeyboard: Bool? = nil
+    var assistWheel: Bool? = nil
 
     var engineLabel: String {
         switch engine {
@@ -52,6 +55,16 @@ struct Game: Identifiable, Codable, Hashable {
         if engine == "renpy" { return false }
         if let override = modCompat { return override }
         return supportsModManager
+    }
+
+    var showsAssistKeyboard: Bool {
+        if engine == "renpy" { return false }
+        return assistKeyboard ?? true
+    }
+
+    var showsAssistWheel: Bool {
+        if engine == "renpy" { return false }
+        return assistWheel ?? true
     }
 
     /// 固定端口（21000-38999），同一游戏的 localStorage/IndexedDB 才能跨启动保留。

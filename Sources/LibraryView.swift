@@ -63,6 +63,18 @@ struct LibraryView: View {
                                         Label(game.usesModCompat ? "关闭 Mod 兼容模式" : "开启 Mod 兼容模式",
                                               systemImage: "puzzlepiece.extension")
                                     }
+                                    Button {
+                                        store.setAssistKeyboard(game, enabled: !game.showsAssistKeyboard)
+                                    } label: {
+                                        Label(game.showsAssistKeyboard ? "关闭辅助键盘" : "开启辅助键盘",
+                                              systemImage: "keyboard")
+                                    }
+                                    Button {
+                                        store.setAssistWheel(game, enabled: !game.showsAssistWheel)
+                                    } label: {
+                                        Label(game.showsAssistWheel ? "关闭游戏轮盘" : "开启游戏轮盘",
+                                              systemImage: "gamecontroller")
+                                    }
                                 }
                                 Button {
                                     renaming = game

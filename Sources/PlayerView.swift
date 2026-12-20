@@ -69,18 +69,21 @@ struct PlayerView: View {
         }
         .statusBar(hidden: true)
         .overlay(alignment: .bottomLeading) {
-            if url != nil {
-                AssistDock(active: $assistPanel, controller: webController)
+            if url != nil && (game.showsAssistKeyboard || game.showsAssistWheel) {
+                AssistDock(active: $assistPanel,
+                           controller: webController,
+                           showsKeyboard: game.showsAssistKeyboard,
+                           showsWheel: game.showsAssistWheel)
                     .padding(.leading, 14)
                     .padding(.bottom, 16)
             }
         }
         .overlay(alignment: .bottom) {
-            if assistPanel == .keyboard {
+            if assistPanel == .keyboard && game.showsAssistKeyboard {
                 KeyboardPanel(controller: webController) { assistPanel = .none }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 76)
-            } else if assistPanel == .wheel {
+            } else if assistPanel == .wheel && game.showsAssistWheel {
                 WheelPanel(controller: webController) { assistPanel = .none }
                     .padding(.bottom, 76)
             }
