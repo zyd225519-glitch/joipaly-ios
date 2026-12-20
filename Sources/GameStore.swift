@@ -6,12 +6,16 @@ enum ImportError: LocalizedError {
     case notAZip(String)
     case unzipFailed(String)
     case noIndexHTML
+    case notEnoughSpace(need: Int64, free: Int64)
 
     var errorDescription: String? {
         switch self {
         case .notAZip(let p): return "不是有效的压缩包：\(p)"
         case .unzipFailed(let m): return "解压失败：\(m)"
         case .noIndexHTML: return "包里没找到 index.html（RPG Maker MV/MZ、Tyrano 或普通 HTML5 游戏才有）"
+        case .notEnoughSpace(let need, let free):
+            return String(format: "手机可用空间不足：解压需要约 %.1f GB，当前只有 %.1f GB。请先清理空间再导入。",
+                          Double(need) / 1_073_741_824.0, Double(free) / 1_073_741_824.0)
         }
     }
 }
@@ -67,6 +71,18 @@ final class GameStore: ObservableObject {
             } catch {
                 try? FileManager.default.removeItem(at: dest)
                 throw ImportError.notAZip(url.lastPathComponent)
+            }
+
+            // 导入前先估算所需空间，避免解压到一半失败
+            var need: Int64 = 0
+            for entry in archive where !GameStore.shouldSkip(entry.path) {
+                need += Int64(entry.uncompressedSize)
+            }
+            let attrs = try? FileManager.default.attributesOfFileSystem(forPath: dest.path)
+            let free = (attrs?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+            if free < need + 200 * 1024 * 1024 {
+                try? FileManager.default.removeItem(at: dest)
+                throw ImportError.notEnoughSpace(need: need, free: free)
             }
 
             do {

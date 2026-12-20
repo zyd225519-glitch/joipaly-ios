@@ -9,6 +9,7 @@ struct LibraryView: View {
     @State private var playing: Game?
     @State private var renaming: Game?
     @State private var newName = ""
+    @State private var showingLocalFiles = false
 
     var body: some View {
         NavigationView {
@@ -65,6 +66,13 @@ struct LibraryView: View {
             }
             .navigationTitle("GameBox")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        showingLocalFiles = true
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         importing = true
@@ -74,8 +82,12 @@ struct LibraryView: View {
                 }
             }
         }
+        .sheet(isPresented: $showingLocalFiles) {
+            LocalFilesView()
+                .environmentObject(store)
+        }
         .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [.zip, .data],
+                      allowedContentTypes: [.item],
                       allowsMultipleSelection: false) { result in
             handleImport(result)
         }
