@@ -106,6 +106,27 @@ final class GameStore: ObservableObject {
             name = n
         }
 
+        // 0.2.0 的 Ren'Py 存档直接落在 Documents 根目录；迁移进该游戏专属的
+        // RenPySaves/<id>/ 目录，保持与新版存档隔离规则一致。
+        let saveDir = docs.appendingPathComponent("RenPySaves", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: saveDir, withIntermediateDirectories: true)
+        if let items = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) {
+            for item in items {
+                let n = item.lastPathComponent
+                let lower = n.lowercased()
+                let isRenpyFile = lower.hasSuffix(".save") ||
+                    lower == "persistent" || lower.hasPrefix("persistent.") ||
+                    lower == "security_keys.txt" || lower == "upgraded.txt" || lower == "sync"
+                if isRenpyFile {
+                    let dst = saveDir.appendingPathComponent(n)
+                    if !FileManager.default.fileExists(atPath: dst.path) {
+                        try? FileManager.default.moveItem(at: item, to: dst)
+                    }
+                }
+            }
+        }
+
         let game = Game(id: id, name: name, engine: "renpy", directory: finalDir,
                         entry: "game/script.rpyc", addedAt: Date(), serverPort: nil)
         games.append(game)
