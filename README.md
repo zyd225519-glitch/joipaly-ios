@@ -12,7 +12,7 @@
 | RPG Maker MZ | `js/rmmz_core.js` | ✅ 内置 WKWebView |
 | TyranoBuilder | `tyrano/` 目录 | ✅ 内置 WKWebView |
 | 通用 HTML5 | 有 `index.html` 即收 | ✅ 内置 WKWebView |
-| Ren'Py | `Documents/renpygame/game` 存在 | ✅ 原生运行时（v0.2 新增） |
+| Ren'Py | 导入 APK/ZIP（`game/*.rpyc` / `.rpa`，支持 `assets/game`、`assets/x-game`、PC `game/`） | ✅ 原生运行时（Ren'Py 8.5.3，多游戏） |
 
 **未实现（后续里程碑）：**
 
@@ -20,44 +20,36 @@
 |---|---|---|
 | RPG Maker XP/VX/VX Ace（RGSS） | 需要移植 mkxp-z 这类 Ruby/OpenGL 解释器 | 后续：评估 mkxp-z iOS 移植 |
 | 任意 Android APK | iOS 沙盒不能执行任意 APK | 不承诺 |
-| Ren'Py 8.x 通用导入 | 目前 Ren'Py 游戏需要按下方方式准备数据；尚未在 App 内提供 Ren'Py APK 导入 | 后续：加入 Ren'Py ZIP/APK 导入 |
 
-## Ren'Py 模式说明（v0.2 新增）
+## Ren'Py 模式说明（v0.2.1：通用多游戏）
 
-GameBox 的二进制里同时包含 SwiftUI 游戏库和 Ren'Py 8.5.3 原生运行时（renios 静态库 + MetalANGLE），通过 `Documents/renpy_mode` 标记文件在启动时切换：
+GameBox 的二进制里同时包含 SwiftUI 游戏库和 Ren'Py 8.5.3 原生运行时（renios 静态库 + MetalANGLE）。Ren'Py 游戏和 MV/MZ/HTML5 一样进入同一个游戏库：
 
-- **普通模式**（默认）：进入 GameBox 游戏库，播放 HTML5 / MV / MZ / Tyrano。
-- **Ren'Py 模式**：`main.m` 检测到 `Documents/renpy_mode` 后，启动 Ren'Py SDL 运行时；启动时会自动删除标记，下次重新打开默认回普通模式。
-- 当 `Documents/renpygame/game/script.rpyc` 存在时，GameBox 首页会出现 **“Ren'Py 游戏”** 一行；点击后确认，App 退出，重新打开即进入 Ren'Py。
-- 玩完回游戏库：从后台划掉 GameBox，再重新打开。
+- 用「+」导入 **Ren'Py APK 或 ZIP**（支持 `assets/game/`、带 x- 前缀的 `assets/x-game/`、PC 的 `game/` 目录；APK 里若脚本在 `.rpa` 也可识别）
+- 解压到 `Documents/RenPyGames/<游戏ID>/game/`，自动加入 `games.json`；可导入多个 Ren'Py 游戏，每个游戏独立目录与存档
+- 点列表里的 Ren'Py 游戏 → 确认「退出并重启」→ App 退出，重新打开即进入 Ren'Py 8.5.3，并加载该游戏
+- 玩完回游戏库：从后台划掉 GameBox 再重新打开（`renpy_mode` 标记已在进入 Ren'Py 时被消费）
 
-### Ren'Py 游戏数据准备
+启动切换细节：
 
-Ren'Py 8.5.3 运行时内置在 App 里，游戏数据放在 App 的Documents 下：
+- `Documents/renpy_mode`：`main.m` 检测到后用 SDL 启动 Ren'Py 模式，并立即删除该标记
+- `Documents/renpy_target`：写入所选 Ren'Py 游戏相对 Documents 的路径（如 `RenPyGames/<uuid>`）；内嵌的 `base/main.py` 会读取它，找不到时回退到旧的 `Documents/renpygame`
+- 存档隔离：`base/main.py` 把 iOS 的存档目录重定向到 `Documents/RenPySaves/<游戏键>/`，避免多个 Ren'Py 游戏共用同一存档目录
+- 旧版遗留的 `Documents/renpygame` 会在首次启动时自动迁移成 `RenPyGames/<id>` 并加入游戏库
 
-```
-Documents/renpygame/game/   ← Ren'Py 的 game 目录内容（.rpyc / 图片 / 音频 / tl 等）
-```
-
-从 APK 提取时（例如本项目测试的《火影的养子 0.13》，`assets/x-game/...` 有 `x-` 前缀保护）：
-
-```bash
-python3 renpy/extract_renpy_apk.py game.apk /path/to/Documents/renpygame/game
-```
-
-该脚本会识别 `assets/x-game/` 或标准 `assets/game/`，去掉每层路径的 `x-` 前缀，跳过 cache / saves / exe 等。
-
-当前限制：
-- 同时只支持 **一个** Ren'Py 游戏（`Documents/renpygame` 固定位置）。
-- 进入 Ren'Py 模式需要重启 App，不是同一进程内无缝跳转。
-- 运行时要匹配脚本版本；本项目实测 7.4.11 与 8.x 混合脚本用 **Ren'Py 8.5.3** 可以加载（7.4.11 会在 `font_manager.rpyc` 等 5 字段脚本上失败）。
+当前 Ren'Py 限制：
+- 运行时固定为 **Ren'Py 8.5.3**（兼容大量 7.x/8.x 的 `.rpyc`；极老或依赖 Python 2 私有行为的游戏可能失败）
+- 进入 Ren'Py 模式需要重启 App，不是同进程无缝跳转
+- 目前不支持同时在后台运行两个 Ren'Py 游戏；也不支持在 App 内切换 Ren'Py 运行时版本 / RGSS / 原生 Android APK
 
 ## 使用
 
 1. 把游戏打包成 zip（或直接选 apk，APK 本质是 zip，解压后自动找 `www/` 或 `assets/www/`）。
 2. App 里「+」导入 → 自动解压、识别引擎。
-3. 点游戏即全屏运行；存档保存在 App 沙盒内，删除 App 会清掉存档。
-4. Ren'Py 游戏按上面的方式放入 `Documents/renpygame/game` 后，在首页点“Ren'Py 游戏”。
+3. 点游戏即全屏运行（HTML5 系）或重启进入 Ren'Py 模式（Ren'Py 游戏）；存档保存在 App 沙盒内，删除 App 会清掉存档。
+4. Ren'Py 游戏导入后直接显示在游戏列表中，无需手动放入固定目录。
+
+> 从电脑侧工具准备 Ren'Py 数据仍可用 `renpy/extract_renpy_apk.py`（它会把 APK 解成标准 `game/` 目录），但这不是 App 内导入的必要步骤。
 
 ## 构建（Windows 上无法本地编译 Swift，走 GitHub Actions）
 
