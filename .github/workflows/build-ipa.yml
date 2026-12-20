@@ -114,6 +114,19 @@ jobs:
           xcrun simctl io "$UDID" screenshot dist/sim_gamebox.png || true
           CONTAINER=$(xcrun simctl get_app_container "$UDID" com.gb.gamebox data 2>/dev/null || true)
           echo "DATA=$CONTAINER"
+          echo "--- in-app Ren'Py import test (x-game APK-style zip) ---"
+          xcrun simctl terminate "$UDID" com.gb.gamebox 2>/dev/null || true
+          if [ -n "$CONTAINER" ]; then
+            python3 renpy/make_test_archive.py "$APP/base/game" "$CONTAINER/Documents/TestRenpy.zip"
+            xcrun simctl launch "$UDID" com.gb.gamebox --gb-test-import TestRenpy.zip > /tmp/gb_import.log 2>&1 || echo "import launch exit=$?" >> /tmp/gb_import.log
+            sleep 12
+            xcrun simctl io "$UDID" screenshot dist/sim_gamebox_imported.png || true
+            echo "games.json after import:"
+            cat "$CONTAINER/Documents/games.json" || true
+            echo
+            echo "extracted Ren'Py scripts:"
+            find "$CONTAINER/Documents/RenPyGames" -maxdepth 3 -name 'script.rpyc' 2>/dev/null || true
+          fi
           echo "--- switch to Ren'Py mode (target selection + save isolation) ---"
           xcrun simctl terminate "$UDID" com.gb.gamebox 2>/dev/null || true
           if [ -n "$CONTAINER" ]; then
@@ -130,7 +143,7 @@ jobs:
           xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "GameBox"' > /tmp/gb_sim_log.txt 2>&1 || true
           echo "--- app log tail ---"
           tail -80 /tmp/gb_sim_log.txt || true
-          cp /tmp/gb_launch1.log /tmp/gb_launch2.log /tmp/gb_sim_log.txt dist/ 2>/dev/null || true
+          cp /tmp/gb_launch1.log /tmp/gb_launch2.log /tmp/gb_import.log /tmp/gb_sim_log.txt dist/ 2>/dev/null || true
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -144,7 +157,9 @@ jobs:
           name: GameBox-simtest
           path: |
             dist/sim_gamebox.png
+            dist/sim_gamebox_imported.png
             dist/sim_renpy.png
             dist/gb_launch1.log
             dist/gb_launch2.log
+            dist/gb_import.log
             dist/gb_sim_log.txt
