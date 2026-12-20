@@ -11,10 +11,12 @@ struct PlayerView: View {
     @State private var server: LocalHTTPServer?
     @State private var url: URL?
     @State private var errorText: String?
-    @State private var forcedLandscape = false
+    @State private var rotated = false
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
             if let url {
                 WebView(url: url)
                     .ignoresSafeArea()
@@ -28,49 +30,61 @@ struct PlayerView: View {
                         .padding(.horizontal, 24)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
             } else {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("正在启动…").foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
             }
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 28))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.white, .black.opacity(0.55))
-                    .padding(10)
+            VStack {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 28))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.white, .black.opacity(0.55))
+                            .padding(10)
+                    }
+                    Spacer()
+                    if game.engine != "html5" {
+                        Button {
+                            rotateToLandscape()
+                        } label: {
+                            Image(systemName: "rotate.right.circle.fill")
+                                .font(.system(size: 28))
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(.white, .black.opacity(0.55))
+                                .padding(10)
+                        }
+                    }
+                }
+                Spacer()
             }
         }
-        .background(Color.black)
         .statusBar(hidden: true)
-        .onAppear {
-            startServer()
-            if game.engine != "html5" {
-                forceLandscape()
-            }
-        }
+        .onAppear { startServer() }
         .onDisappear {
             server?.stop()
             server = nil
-            if forcedLandscape {
+            if rotated {
                 restorePortrait()
             }
         }
     }
 
-    private func forceLandscape() {
+    /// 用户点右上角旋转按钮时才切横屏，避免在 fullScreenCover 呈现过程中旋转导致黑屏。
+    private func rotateToLandscape() {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first else { return }
-        forcedLandscape = true
+        rotated = true
         if #available(iOS 16.0, *) {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { error in
+                DebugLog.write("rotate request error=\(error)")
+            }
         } else {
             UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
             UIViewController.attemptRotationToDeviceOrientation()
@@ -90,14 +104,17 @@ struct PlayerView: View {
 
     private func startServer() {
         guard server == nil else { return }
+        DebugLog.write("startServer port=\(game.tcpPort) root=\(game.readAccessURL.path)")
         let s = LocalHTTPServer(root: game.readAccessURL, port: game.tcpPort)
         s.start { result in
             DispatchQueue.main.async {
                 switch result {
                 case .success(let u):
+                    DebugLog.write("server ready \(u.absoluteString)")
                     self.server = s
                     self.url = u
                 case .failure(let e):
+                    DebugLog.write("server failed \(e)")
                     self.errorText = e.localizedDescription
                 }
             }
@@ -105,9 +122,32 @@ struct PlayerView: View {
     }
 }
 
+/// 把关键调试信息写到 Documents/gamebox-debug.log，方便通过 USB 拉取。
+enum DebugLog {
+    static let fileURL: URL = FileManager.default
+        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("gamebox-debug.log")
+
+    static func write(_ message: String) {
+        let line = "[\(Date())] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: fileURL) {
+            handle.seekToEndOfFile()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+}
+
 /// WKWebView 包装。
 struct WebView: UIViewRepresentable {
     let url: URL
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -123,16 +163,50 @@ struct WebView: UIViewRepresentable {
         config.userContentController = controller
 
         let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = context.coordinator
         web.scrollView.bounces = false
         web.scrollView.isScrollEnabled = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.backgroundColor = .black
         web.backgroundColor = .black
+        DebugLog.write("makeUIView url=\(url.absoluteString)")
         web.load(URLRequest(url: url))
         return web
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            DebugLog.write("nav start")
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            DebugLog.write("nav commit")
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            DebugLog.write("nav finish url=\(webView.url?.absoluteString ?? "nil")")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                let js = "var d=document.getElementById('gbdiag'); var c=document.getElementById('gameCanvas'); 'title=' + document.title + ' ; diag=' + (d ? d.textContent.split('\\n').join(' | ') : 'none') + ' ; canvas=' + (c ? c.width + 'x' + c.height + ' style ' + c.style.width + 'x' + c.style.height : 'none') + ' ; body=' + (document.body ? document.body.innerText.slice(0,200) : 'nobody');"
+                webView.evaluateJavaScript(js) { result, error in
+                    DebugLog.write("js result=\(String(describing: result)) err=\(String(describing: error))")
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            DebugLog.write("nav didFail \(error)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            DebugLog.write("nav didFailProvisional \(error)")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            DebugLog.write("webContentProcessDidTerminate")
+        }
+    }
 }
 
 /// 浏览器模式垫片：不再伪造 NW.js（伪造 process/nw 会让 NW.js 游戏误判环境后崩溃）。
