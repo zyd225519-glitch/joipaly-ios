@@ -98,6 +98,12 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" com.gb.renpybox data 2>/dev/null || true)
+          echo "DATA=$CONTAINER"
+          if [ -n "$CONTAINER" ]; then
+            mkdir -p "$CONTAINER/Documents/renpygame"
+            cp -R "$APP/base/game" "$CONTAINER/Documents/renpygame/game"
+          fi
           echo "--- launch ---"
           xcrun simctl launch "$UDID" com.gb.renpybox > /tmp/rpy/sim_launch.log 2>&1 || echo "launch exit=$?" >> /tmp/rpy/sim_launch.log
           cat /tmp/rpy/sim_launch.log || true
