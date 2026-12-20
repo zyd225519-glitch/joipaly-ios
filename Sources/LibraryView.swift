@@ -46,7 +46,7 @@ struct LibraryView: View {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(game.name).font(.body)
-                                        Text(game.engineLabel)
+                                        Text(game.engineLabel + (game.usesModCompat ? " · Mod 兼容" : ""))
                                             .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
@@ -56,6 +56,14 @@ struct LibraryView: View {
                                 }
                             }
                             .contextMenu {
+                                if game.engine != "renpy" {
+                                    Button {
+                                        store.setModCompat(game, enabled: !game.usesModCompat)
+                                    } label: {
+                                        Label(game.usesModCompat ? "关闭 Mod 兼容模式" : "开启 Mod 兼容模式",
+                                              systemImage: "puzzlepiece.extension")
+                                    }
+                                }
                                 Button {
                                     renaming = game
                                     newName = game.name

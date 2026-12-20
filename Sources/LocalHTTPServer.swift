@@ -7,13 +7,16 @@ import Network
 final class LocalHTTPServer {
     private let root: URL
     private let port: UInt16
+    private let modCompat: Bool
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "gamebox.http")
     private var reported = false
+    private var fsManifestCache: Data?
 
-    init(root: URL, port: UInt16) {
+    init(root: URL, port: UInt16, modCompat: Bool = false) {
         self.root = root.standardizedFileURL
         self.port = port
+        self.modCompat = modCompat
     }
 
     func start(completion: @escaping (Result<URL, Error>) -> Void) {
@@ -115,6 +118,29 @@ final class LocalHTTPServer {
             return
         }
 
+        // Mod compatibility mode: serve a browser ModManager and its top-level
+        // mod file list, so NW.js mod packs can load in WKWebView without Node.
+        if modCompat {
+            if rel == "__gamebox/modfiles" {
+                send(conn, status: "200 OK",
+                     headers: ["Content-Type": "application/json; charset=utf-8"],
+                     body: modFilesJSON(), headOnly: method == "HEAD")
+                return
+            }
+            if rel == "__gamebox/fsmanifest" {
+                send(conn, status: "200 OK",
+                     headers: ["Content-Type": "application/json; charset=utf-8"],
+                     body: fsManifestJSON(), headOnly: method == "HEAD")
+                return
+            }
+            if (rel as NSString).lastPathComponent.lowercased() == "modmanager.js" {
+                send(conn, status: "200 OK",
+                     headers: ["Content-Type": "application/javascript; charset=utf-8"],
+                     body: Data(ModManagerBridge.source.utf8), headOnly: method == "HEAD")
+                return
+            }
+        }
+
         var fileURL = target
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir), isDir.boolValue {
@@ -159,6 +185,50 @@ final class LocalHTTPServer {
         }
         guard start <= end else { return nil }
         return start..<(end + 1)
+    }
+
+    /// Top-level mods/*.js files, matching the original ModManager detector.
+    private func modFilesJSON() -> Data {
+        let modsDir = root.appendingPathComponent("mods", isDirectory: true)
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: modsDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return Data("[]".utf8)
+        }
+        let names = items.compactMap { url -> String? in
+            guard url.pathExtension.lowercased() == "js" else { return nil }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true else { return nil }
+            return url.lastPathComponent
+        }.sorted()
+        return (try? JSONSerialization.data(withJSONObject: names)) ?? Data("[]".utf8)
+    }
+
+    /// Flat list of every file under the web root, used by the browser Node fs shim
+    /// for existsSync/readdirSync without one synchronous request per path.
+    private func fsManifestJSON() -> Data {
+        if let cached = fsManifestCache { return cached }
+        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        var files: [String] = []
+        if let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+                guard values?.isRegularFile == true else { continue }
+                let path = url.path
+                if path.hasPrefix(rootPath) {
+                    files.append(String(path.dropFirst(rootPath.count)))
+                }
+            }
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: files)) ?? Data("[]".utf8)
+        fsManifestCache = data
+        return data
     }
 
     private func send(_ conn: NWConnection, status: String, headers: [String: String], body: Data, headOnly: Bool) {

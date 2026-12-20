@@ -104,8 +104,9 @@ struct PlayerView: View {
 
     private func startServer() {
         guard server == nil else { return }
-        DebugLog.write("startServer port=\(game.tcpPort) root=\(game.readAccessURL.path)")
-        let s = LocalHTTPServer(root: game.readAccessURL, port: game.tcpPort)
+        let useModCompat = game.usesModCompat
+        DebugLog.write("startServer port=\(game.tcpPort) root=\(game.readAccessURL.path) modCompat=\(useModCompat)")
+        let s = LocalHTTPServer(root: game.readAccessURL, port: game.tcpPort, modCompat: useModCompat)
         s.start { result in
             DispatchQueue.main.async {
                 switch result {

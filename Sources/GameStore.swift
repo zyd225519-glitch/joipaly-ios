@@ -246,6 +246,12 @@ final class GameStore: ObservableObject {
         save()
     }
 
+    func setModCompat(_ game: Game, enabled: Bool) {
+        guard let i = games.firstIndex(where: { $0.id == game.id }) else { return }
+        games[i].modCompat = enabled
+        save()
+    }
+
     // MARK: - HTML5 解压
 
     private static func shouldSkip(_ path: String) -> Bool {

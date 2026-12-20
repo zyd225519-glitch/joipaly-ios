@@ -25,6 +25,7 @@ final class GBAppDelegate: UIResponder, UIApplicationDelegate {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--gb-test-import"), i + 1 < args.count {
             let fileName = args[i + 1]
+            let playAfterImport = args.contains("--gb-test-play")
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(fileName)
             let store = self.store
@@ -32,6 +33,12 @@ final class GBAppDelegate: UIResponder, UIApplicationDelegate {
                 do {
                     let game = try await store.importArchiveAsync(from: url, displayName: fileName)
                     NSLog("GB_TEST_IMPORT_OK %@ %@ %@", game.name, game.engine, game.directory.path)
+                    if playAfterImport, let root = self.window?.rootViewController {
+                        let player = UIHostingController(rootView: PlayerView(game: game))
+                        player.modalPresentationStyle = .fullScreen
+                        root.present(player, animated: false)
+                        NSLog("GB_TEST_PLAY %@", game.name)
+                    }
                 } catch {
                     NSLog("GB_TEST_IMPORT_FAIL %@", error.localizedDescription)
                 }

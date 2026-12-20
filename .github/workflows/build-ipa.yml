@@ -143,6 +143,21 @@ jobs:
             echo "extracted Ren'Py scripts:"
             find "$CONTAINER/Documents/RenPyGames" -maxdepth 3 -name 'script.rpyc' 2>/dev/null || true
           fi
+          echo "--- Mod compatibility mode test (browser ModManager + Node shims) ---"
+          xcrun simctl terminate "$UDID" com.gb.gamebox 2>/dev/null || true
+          if [ -n "$CONTAINER" ]; then
+            python3 tests/make_modgame_fixture.py /tmp/ModCompatTest.zip
+            cp /tmp/ModCompatTest.zip "$CONTAINER/Documents/ModCompatTest.zip"
+            xcrun simctl launch "$UDID" com.gb.gamebox --gb-test-import ModCompatTest.zip --gb-test-play > /tmp/gb_modplay.log 2>&1 || echo "mod test launch exit=$?" >> /tmp/gb_modplay.log
+            sleep 14
+            xcrun simctl io "$UDID" screenshot dist/sim_modgame.png || true
+            echo "games.json after mod fixture import:"
+            cat "$CONTAINER/Documents/games.json" || true
+            echo
+            echo "mod fixture debug log:"
+            tail -60 "$CONTAINER/Documents/gamebox-debug.log" || true
+            cp "$CONTAINER/Documents/gamebox-debug.log" dist/gb_mod_debug.log || true
+          fi
           echo "--- switch to Ren'Py mode (target selection + save isolation) ---"
           xcrun simctl terminate "$UDID" com.gb.gamebox 2>/dev/null || true
           if [ -n "$CONTAINER" ]; then
@@ -159,7 +174,7 @@ jobs:
           xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "GameBox"' > /tmp/gb_sim_log.txt 2>&1 || true
           echo "--- app log tail ---"
           tail -80 /tmp/gb_sim_log.txt || true
-          cp /tmp/gb_launch1.log /tmp/gb_launch2.log /tmp/gb_import.log /tmp/gb_sim_log.txt dist/ 2>/dev/null || true
+          cp /tmp/gb_launch1.log /tmp/gb_launch2.log /tmp/gb_import.log /tmp/gb_modplay.log /tmp/gb_sim_log.txt dist/ 2>/dev/null || true
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -174,8 +189,11 @@ jobs:
           path: |
             dist/sim_gamebox.png
             dist/sim_gamebox_imported.png
+            dist/sim_modgame.png
             dist/sim_renpy.png
             dist/gb_launch1.log
             dist/gb_launch2.log
             dist/gb_import.log
+            dist/gb_modplay.log
+            dist/gb_mod_debug.log
             dist/gb_sim_log.txt

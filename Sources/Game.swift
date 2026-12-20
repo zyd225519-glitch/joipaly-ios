@@ -13,6 +13,8 @@ struct Game: Identifiable, Codable, Hashable {
     var addedAt: Date
     /// 本地 HTTP 服务端口（固定以隔离/保留该游戏的浏览器存档）
     var serverPort: UInt16? = nil
+    /// nil = 自动识别；true/false = 用户手动开关。用于 Karryn's Prison 这类带 ModManager 的 MV 游戏。
+    var modCompat: Bool? = nil
 
     var engineLabel: String {
         switch engine {
@@ -32,6 +34,24 @@ struct Game: Identifiable, Codable, Hashable {
     /// 加载入口时应允许读取的根目录（必须是 entry 所在的目录）。
     var readAccessURL: URL {
         entryURL.deletingLastPathComponent()
+    }
+
+    /// NW.js ModManager + www/mods 目录同时存在。
+    var supportsModManager: Bool {
+        let base = readAccessURL
+        var isDir: ObjCBool = false
+        let manager = base.appendingPathComponent("js/modManager.js")
+        let mods = base.appendingPathComponent("mods")
+        return FileManager.default.fileExists(atPath: manager.path) &&
+            FileManager.default.fileExists(atPath: mods.path, isDirectory: &isDir) &&
+            isDir.boolValue
+    }
+
+    /// 是否使用 GameBox 的浏览器版 ModManager 桥（自动识别或用户覆盖）。
+    var usesModCompat: Bool {
+        if engine == "renpy" { return false }
+        if let override = modCompat { return override }
+        return supportsModManager
     }
 
     /// 固定端口（21000-38999），同一游戏的 localStorage/IndexedDB 才能跨启动保留。
