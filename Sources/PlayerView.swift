@@ -12,13 +12,15 @@ struct PlayerView: View {
     @State private var url: URL?
     @State private var errorText: String?
     @State private var rotated = false
+    @StateObject private var webController = WebController()
+    @State private var assistPanel: AssistPanel = .none
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             if let url {
-                WebView(url: url)
+                WebView(url: url, controller: webController)
                     .ignoresSafeArea()
             } else if let errorText {
                 VStack(spacing: 12) {
@@ -66,8 +68,29 @@ struct PlayerView: View {
             }
         }
         .statusBar(hidden: true)
+        .overlay(alignment: .bottomLeading) {
+            if url != nil {
+                AssistDock(active: $assistPanel, controller: webController)
+                    .padding(.leading, 14)
+                    .padding(.bottom, 16)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if assistPanel == .keyboard {
+                KeyboardPanel(controller: webController) { assistPanel = .none }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 76)
+            } else if assistPanel == .wheel {
+                WheelPanel(controller: webController) { assistPanel = .none }
+                    .padding(.bottom, 76)
+            }
+        }
+        .onChange(of: assistPanel) { _ in
+            webController.releaseAll()
+        }
         .onAppear { startServer() }
         .onDisappear {
+            webController.releaseAll()
             server?.stop()
             server = nil
             if rotated {
@@ -145,6 +168,7 @@ enum DebugLog {
 /// WKWebView 包装。
 struct WebView: UIViewRepresentable {
     let url: URL
+    let controller: WebController
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -156,17 +180,21 @@ struct WebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let controller = WKUserContentController()
-        controller.add(context.coordinator, name: "gblog")
+        let contentController = WKUserContentController()
+        contentController.add(context.coordinator, name: "gblog")
         let script = WKUserScript(source: NWShims.source,
                                   injectionTime: .atDocumentStart,
                                   forMainFrameOnly: false)
-        controller.addUserScript(script)
+        contentController.addUserScript(script)
         let logForwarder = WKUserScript(source: JSLogForwarder.source,
                                         injectionTime: .atDocumentStart,
                                         forMainFrameOnly: true)
-        controller.addUserScript(logForwarder)
-        config.userContentController = controller
+        contentController.addUserScript(logForwarder)
+        let assist = WKUserScript(source: AssistInput.source,
+                                  injectionTime: .atDocumentStart,
+                                  forMainFrameOnly: true)
+        contentController.addUserScript(assist)
+        config.userContentController = contentController
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
@@ -175,6 +203,7 @@ struct WebView: UIViewRepresentable {
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.backgroundColor = .black
         web.backgroundColor = .black
+        controller.webView = web
         DebugLog.write("makeUIView url=\(url.absoluteString)")
         web.load(URLRequest(url: url))
         return web
