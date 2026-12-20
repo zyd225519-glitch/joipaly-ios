@@ -4,11 +4,6 @@ name: build-ipa
 # 产物在 Actions 的 artifact 里：GameBox.ipa
 on:
   push:
-    paths:
-      - 'project.yml'
-      - 'Sources/**'
-      - 'tools/**'
-      - '.github/workflows/build-ipa.yml'
   workflow_dispatch:
 
 jobs:
