@@ -1,4 +1,4 @@
-﻿name: GameBox
+name: GameBox
 options:
   bundleIdPrefix: com.gb
   deploymentTarget:
