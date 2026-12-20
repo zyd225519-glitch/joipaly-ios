@@ -121,7 +121,13 @@ final class LocalHTTPServer {
         // Mod compatibility mode: serve a browser ModManager and its top-level
         // mod file list, so NW.js mod packs can load in WKWebView without Node.
         if modCompat {
-            if rel == "__gamebox/modfiles" {
+            if rel.lowercased().hasSuffix("js/libs/logger.js") {
+                send(conn, status: "200 OK",
+                     headers: ["Content-Type": "application/javascript; charset=utf-8"],
+                     body: Data(LoggerBridge.source.utf8), headOnly: method == "HEAD")
+                return
+            }
+            if (rel.lowercased().hasSuffix("__gamebox/modfiles")) {
                 send(conn, status: "200 OK",
                      headers: ["Content-Type": "application/json; charset=utf-8"],
                      body: modFilesJSON(), headOnly: method == "HEAD")

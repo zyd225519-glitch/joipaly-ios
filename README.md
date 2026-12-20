@@ -2,13 +2,14 @@
 
 把 JoiPlay 的思路搬到 iPhone/iPad：一个 App，导入游戏压缩包，自动识别引擎并全屏运行。
 
-## 当前状态（v0.2）
+## 当前状态（v0.2.2）
 
 **已实现引擎（全部不需要 JIT、不需要越狱）：**
 
 | 引擎 | 识别方式 | 状态 |
 |---|---|---|
 | RPG Maker MV | `js/rpg_core.js` / `js/plugins.js` | ✅ 内置 WKWebView |
+| RPG Maker MV + ModManager | `js/modManager.js` + `mods/`（如 Karryn's Prison 整合包） | ✅ 浏览器 Mod 兼容模式（v0.2.2） |
 | RPG Maker MZ | `js/rmmz_core.js` | ✅ 内置 WKWebView |
 | TyranoBuilder | `tyrano/` 目录 | ✅ 内置 WKWebView |
 | 通用 HTML5 | 有 `index.html` 即收 | ✅ 内置 WKWebView |
@@ -41,6 +42,31 @@ GameBox 的二进制里同时包含 SwiftUI 游戏库和 Ren'Py 8.5.3 原生运�
 - 运行时固定为 **Ren'Py 8.5.3**（兼容大量 7.x/8.x 的 `.rpyc`；极老或依赖 Python 2 私有行为的游戏可能失败）
 - 进入 Ren'Py 模式需要重启 App，不是同进程无缝跳转
 - 目前不支持同时在后台运行两个 Ren'Py 游戏；也不支持在 App 内切换 Ren'Py 运行时版本 / RGSS / 原生 Android APK
+
+## Mod 兼容模式（v0.2.2，针对带 ModManager 的 NW.js / MV 游戏）
+
+像 Karryn's Prison 这类游戏，`www/js/main.js` 会在 `Scene_Boot` 之前调用：
+
+```js
+ModManager.getModsList()
+ModManager.loadMods(mods)
+```
+
+原版 `modManager.js` 是 NW.js 的 Node 程序，在 WKWebView 里会因 `require('fs'/'path'/'process'/'util')` 失败而卡在启动前。GameBox 的处理方式：
+
+- 自动识别：游戏的入口目录下同时存在 `js/modManager.js` 和 `mods/` 目录时，列表里显示 **“Mod 兼容”**
+- 本地 HTTP 服务把对 `js/modManager.js` 的请求替换为 GameBox 的浏览器版 **ModManager 桥**
+- 桥会读取 `mods/*.js` 里的 `// #MODS TXT LINES: ... END` 元数据，得到 Mod 名称、参数、依赖关系，按依赖顺序加载 `mods/<声明名>.js`；声明名可以带子目录（如 `KP_mod/KP_mod`、`CC_Mod/CC_Mod`）
+- 加载前安装精简的 Node 兼容层：`require('fs' / 'path' / 'process' / 'util' / 'events' / 'os' / 'crypto' / 'nw.gui')`。读取类 fs API（`existsSync`、`readdirSync`、`readFileSync`、`statSync`、promises/回调版本）通过本地 HTTP 服务读取游戏目录
+- 强制把 RPG Maker 的 `Utils.isNwjs()` 设为 `false`，避免核心的存档系统切到 Node fs；存档仍走 WebKit 浏览器存储
+- 在游戏库长按游戏 → 可手动开关 **Mod 兼容模式**。
+
+已通过模拟器端到端验证的 fixture：`ModsSettings → Alpha → Beta → sub/Gamma` 依赖顺序正确加载，`fs.existsSync`/`fs.readFileSync` 成功，`Utils.isNwjs() === false`。对 Karryn's Prison 整合包的元数据扫描得到 42 个 Mod（含子目录 Mod），依赖拓扑排序在 Node 测试中通过。
+
+限制：
+- 这是浏览器版兼容层，不是完整 Node.js。写文件/目录变更只在本次会话内保存；`crypto` 哈希为占位实现；使用原生模块或复杂 Node API 的 Mod 可能失败
+- 原 ModManager 的 Mod 管理 UI 不提供；要关 Mod 可在长按菜单关闭 Mod 兼容模式（会走回原版 ModManager，通常仍卡启动）
+- 特殊 ModManager 版本、非 `js/modManager.js` 路径需要在检测/桥接里加适配
 
 ## 使用
 
@@ -76,7 +102,7 @@ RenPyBox 独立测试流水线（`.github/workflows/build-renpy.yml`）仍保留
 - MV/MZ 用 NW.js `fs` 写存档的版本：WebKit 垫片只兜底不崩溃，写文件类存档可能失败；优先用网页部署版（localStorage 存档）的游戏。
 - 某些 Mod 插件会在数据库加载前调用 `StorageManager`（例如《Unholy Maiden》的 `SOP_Achievements.js`），需要按游戏做延迟加载补丁；这是游戏 Mod 的浏览器模式问题，不是引擎普遍问题。
 - Ren'Py 混合版本脚本需用 8.5.3；只有 7.4.11 运行时的备选不再使用。
-- 大 APK 解压慢、占空间大；Ren'Py 数据目前需要手动放 Documents/renpygame。
+- 大 APK 解压慢、占空间大；Ren'Py 只内置 8.5.3 一个运行时版本，尚未按游戏切换 7.x/8.x。
 - 键盘/手柄映射、存档导出、缩放设置在路线图上。
 
 ## 目录
@@ -91,7 +117,9 @@ joiplay-ios/
 │   ├── GameStore.swift        解压 / 引擎识别 / 持久化
 │   ├── Game.swift             游戏模型
 │   ├── PlayerView.swift       全屏 WebView + MZ 全屏缩放修正
-│   └── LocalHTTPServer.swift  127.0.0.1 本地静态服务
+│   ├── ModManagerBridge.swift 浏览器版 ModManager + Node fs 兼容层
+│   └── LocalHTTPServer.swift  127.0.0.1 本地静态服务 + Mod 桥接入口
+├── tests/make_modgame_fixture.py  带 ModManager 的 MV 测试包生成器
 ├── renpy/
 │   ├── build_renpy_ios.sh     组装 Ren'Py iOS 工程/base
 │   ├── extract_renpy_apk.py   Ren'Py APK 解包 + x- 前缀处理

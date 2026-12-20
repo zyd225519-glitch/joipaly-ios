@@ -128,6 +128,23 @@ enum ModManagerBridge {
       return typeof p === 'string' && p.charAt(0) === '/';
     }
 
+    function parse(p) {
+      p = String(p);
+      var root = p.charAt(0) === '/' ? '/' : '';
+      var base = basename(p);
+      var ext = extname(base);
+      var name = ext ? base.slice(0, -ext.length) : base;
+      var dir = dirname(p);
+      if (dir === '.' && root === '') dir = '';
+      return { root: root, dir: dir, base: base, ext: ext, name: name };
+    }
+
+    function format(obj) {
+      if (!obj || typeof obj !== 'object') return '';
+      if (obj.dir) return join(obj.dir, (obj.base || ((obj.name || '') + (obj.ext || ''))));
+      return (obj.base || ((obj.name || '') + (obj.ext || '')));
+    }
+
     var obj = {
       sep: '/',
       delimiter: ':',
@@ -138,7 +155,9 @@ enum ModManagerBridge {
       basename: basename,
       extname: extname,
       relative: relative,
-      isAbsolute: isAbsolute
+      isAbsolute: isAbsolute,
+      parse: parse,
+      format: format
     };
     obj.posix = obj;
     obj.win32 = obj;
@@ -312,10 +331,15 @@ enum ModManagerBridge {
   function xhrBinary(rel) {
     var xhr = new XMLHttpRequest();
     xhr.open('GET', urlForRel(rel), false);
-    xhr.responseType = 'arraybuffer';
+    // responseType may not be changed on a synchronous XHR; x-user-defined maps
+    // raw bytes to char codes 0..255 and works in WKWebView and Chromium.
+    try { xhr.overrideMimeType('text/plain; charset=x-user-defined'); } catch (e) {}
     xhr.send(null);
     if (xhr.status !== 200) throw makeError('ENOENT', rel);
-    return binaryResult(new Uint8Array(xhr.response));
+    var text = xhr.responseText || '';
+    var u8 = new Uint8Array(text.length);
+    for (var i = 0; i < text.length; i++) u8[i] = text.charCodeAt(i) & 0xff;
+    return binaryResult(u8);
   }
 
   function existsSync(p) {
@@ -490,7 +514,24 @@ enum ModManagerBridge {
   function writeStream(p) {
     var chunks = [];
     var listeners = {};
-    var stream = {
+    var finished = false;
+    var stream = {};
+    function flush(cb) {
+      if (!finished) {
+        finished = true;
+        var data = chunks.map(function (c) {
+          if (typeof c === 'string') return c;
+          if (c && c.toString) return c.toString();
+          return '';
+        }).join('');
+        writeFileSync(p, data);
+        var finish = listeners.finish || [];
+        for (var i = 0; i < finish.length; i++) finish[i]();
+      }
+      if (typeof cb === 'function') cb();
+      return stream;
+    }
+    stream = {
       write: function (chunk, enc, cb) {
         chunks.push(chunk);
         if (typeof enc === 'function') enc();
@@ -499,16 +540,10 @@ enum ModManagerBridge {
       },
       end: function (chunk, enc, cb) {
         if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
+        else if (typeof enc === 'function') { cb = enc; }
         if (chunk !== undefined) chunks.push(chunk);
-        var data = chunks.map(function (c) {
-          if (typeof c === 'string') return c;
-          if (c && c.toString) return c.toString();
-          return '';
-        }).join('');
-        writeFileSync(p, data);
-        if (typeof cb === 'function') cb();
-        var finish = listeners.finish || [];
-        for (var i = 0; i < finish.length; i++) finish[i]();
+        flush(cb);
+        return stream;
       },
       on: function (ev, fn) {
         (listeners[ev] = listeners[ev] || []).push(fn);
@@ -516,12 +551,35 @@ enum ModManagerBridge {
       },
       once: function (ev, fn) {
         return stream.on(ev, fn);
-      }
+      },
+      close: function (cb) {
+        flush(cb);
+        return stream;
+      },
+      destroy: function () { return stream; },
+      emit: function () { return false; },
+      removeListener: function () { return stream; },
+      addListener: function (ev, fn) { return stream.on(ev, fn); }
     };
     return stream;
   }
 
+  function FsDirent(name, type) {
+    this.name = name;
+    this._kind = type || 'file';
+    this.parentPath = '';
+    this.path = '';
+  }
+  FsDirent.prototype.isFile = function () { return this._kind === 'file'; };
+  FsDirent.prototype.isDirectory = function () { return this._kind === 'dir'; };
+  FsDirent.prototype.isSymbolicLink = function () { return false; };
+  FsDirent.prototype.isBlockDevice = function () { return false; };
+  FsDirent.prototype.isCharacterDevice = function () { return false; };
+  FsDirent.prototype.isFIFO = function () { return false; };
+  FsDirent.prototype.isSocket = function () { return false; };
+
   var fs = {
+    Dirent: FsDirent,
     existsSync: existsSync,
     readFileSync: readFileSync,
     readdirSync: readdirSync,
@@ -711,12 +769,12 @@ enum ModManagerBridge {
   var processShim = {
     browser: true,
     title: 'browser',
-    env: { HOME: '/GameBox', USER: 'gamebox', TMPDIR: '/tmp', LANG: 'zh_CN.UTF-8' },
+    env: { HOME: '/GameBox', USER: 'joiplay', USERNAME: 'joiplay', TMPDIR: '/tmp', LANG: 'zh_CN.UTF-8' },
     argv: ['node', ROOT + '/index.html'],
     argv0: 'node',
     execPath: '/GameBox/gamebox',
-    platform: 'browser',
-    arch: 'wasm',
+    platform: 'android',
+    arch: 'arm64',
     version: 'v18.0.0',
     versions: { node: '18.0.0', v8: '0.0.0' },
     mainModule: { filename: ROOT + '/index.html', paths: [] },
@@ -836,7 +894,7 @@ enum ModManagerBridge {
     // Keep the RPG Maker core in browser mode. Otherwise StorageManager and
     // Utils.filePath would switch to Node fs (and try to write save files).
     try {
-      if (window.Utils && typeof window.Utils === 'object') {
+      if (window.Utils) {
         window.Utils.isNwjs = function () { return false; };
       }
     } catch (e) {}
@@ -918,7 +976,12 @@ enum ModManagerBridge {
 
     function ensure(name) {
       if (!mods[name]) {
-        mods[name] = { name: name, location: 'mods', parameters: {} };
+        mods[name] = {
+          name: name,
+          location: 'mods',
+          status: true,
+          parameters: { optional: true, requiredVersion: [] }
+        };
         incoming[name] = [];
         order.push(name);
       }
@@ -933,14 +996,27 @@ enum ModManagerBridge {
         var name = decl.name;
         if (!name) continue;
         var mod = ensure(name);
-        if (decl.parameters) {
-          for (var k in decl.parameters) {
-            if (Object.prototype.hasOwnProperty.call(decl.parameters, k)) {
-              mod.parameters[k] = decl.parameters[k];
-            }
+        var currentParams = decl.parameters || {};
+        // Mirrors the original ModManager merge: a concrete mod declaration
+        // without parameters.optional=false; optional only stays true when every
+        // declaration in which the name appears marks it optional.
+        var isOptional = Boolean(mod.parameters.optional && currentParams.optional);
+        var requiredVersions = [];
+        var previousRequired = mod.parameters.requiredVersion || [];
+        if (typeof previousRequired === 'string') previousRequired = [previousRequired];
+        var currentRequired = currentParams.requiredVersion;
+        if (typeof currentRequired === 'string') currentRequired = [currentRequired];
+        if (Array.isArray(previousRequired)) requiredVersions = requiredVersions.concat(previousRequired);
+        if (Array.isArray(currentRequired)) requiredVersions = requiredVersions.concat(currentRequired);
+        for (var k in currentParams) {
+          if (Object.prototype.hasOwnProperty.call(currentParams, k)) {
+            mod.parameters[k] = currentParams[k];
           }
         }
+        mod.parameters.optional = isOptional;
+        mod.parameters.requiredVersion = requiredVersions;
         if (decl.status !== undefined) mod.status = decl.status;
+        if (decl.description !== undefined) mod.description = decl.description;
         if (prev && prev !== name) {
           var deps = incoming[name] || (incoming[name] = []);
           if (deps.indexOf(prev) === -1) deps.push(prev);
@@ -1056,13 +1132,27 @@ enum ModManagerBridge {
     getModsList: function () {
       return loadManifest().then(function (mods) {
         return mods.map(function (m) {
-          return { name: m.name, parameters: m.parameters, location: m.location };
+          return {
+            name: m.name,
+            status: m.status,
+            parameters: m.parameters,
+            location: m.location,
+            description: m.description
+          };
         });
       });
     },
     loadMods: loadMods,
     __gameboxBridge: true
   };
+
+  // Some game plugins use a lowercase global logger while initializing; provide
+  // it before PluginManager.setup runs but leave Node shims until mod loading.
+  try {
+    if (!window.logger && window.Logger && typeof window.Logger.createDefaultLogger === 'function') {
+      window.logger = window.Logger.createDefaultLogger('default');
+    }
+  } catch (e) {}
 
   // Prefetch the game file manifest while the page is still starting up.
   ensureFS();
