@@ -58,7 +58,62 @@ jobs:
           python3 tools/mkipa.py "$APP" -o dist/RenPyBox.ipa
           python3 tools/mkipa.py --check dist/RenPyBox.ipa
 
+      - name: Build simulator app
+        run: |
+          set -euo pipefail
+          cd /tmp/rpy/RenPyApp
+          xcodebuild -project prototype.xcodeproj \
+            -scheme prototype \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build_sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PRODUCT_BUNDLE_IDENTIFIER=com.gb.renpybox \
+            PRODUCT_NAME=RenPyBox \
+            build 2>&1 | tail -40
+
+      - name: Simulator smoke test
+        run: |
+          set -euo pipefail
+          APP=$(find /tmp/rpy/RenPyApp/build_sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -1)
+          echo "SIM APP=$APP"
+          xcrun simctl list devices available -j > /tmp/rpy/simdevices.json
+          UDID=$(python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/rpy/simdevices.json'))['devices']
+          for runtime, devs in d.items():
+              for dev in devs:
+                  if dev.get('isAvailable') and dev.get('name', '').startswith('iPhone'):
+                      print(dev['udid'])
+                      raise SystemExit
+          PY
+          )
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          (xcrun simctl launch --console-pty "$UDID" com.gb.renpybox > /tmp/rpy/sim_launch.log 2>&1 &) || true
+          sleep 25
+          xcrun simctl io "$UDID" screenshot /tmp/rpy/sim_screen.png || true
+          xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "RenPyBox"' > /tmp/rpy/sim_log.txt 2>&1 || true
+          echo "=== launch log ==="; tail -100 /tmp/rpy/sim_launch.log || true
+          echo "=== app log ==="; tail -100 /tmp/rpy/sim_log.txt || true
+          mkdir -p dist
+          cp /tmp/rpy/sim_launch.log /tmp/rpy/sim_log.txt /tmp/rpy/sim_screen.png dist/ 2>/dev/null || true
+          ls -la dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: RenPyBox-ipa
           path: dist/RenPyBox.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RenPyBox-simtest
+          path: |
+            dist/sim_screen.png
+            dist/sim_launch.log
+            dist/sim_log.txt
