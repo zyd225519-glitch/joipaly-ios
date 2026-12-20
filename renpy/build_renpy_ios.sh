@@ -1,5 +1,5 @@
 #!/bin/bash
-# Assemble a Ren'Py 7.4.11 iOS Xcode project from the SDK and renios template.
+# Assemble a Ren'Py iOS Xcode project from an SDK and its matching renios template.
 # Usage: build_renpy_ios.sh SDK_DIR RENIOS_DIR OUT_DIR GAME_DIR
 set -euo pipefail
 
@@ -12,15 +12,25 @@ rm -rf "$OUT_DIR"
 cp -R "$RENIOS_DIR/prototype" "$OUT_DIR"
 
 mkdir -p "$OUT_DIR/base/lib"
+
+if [ -d "$SDK_DIR/lib/python3.12" ]; then
+  PY_LIB="python3.12"
+elif [ -d "$SDK_DIR/lib/python2.7" ]; then
+  PY_LIB="python2.7"
+else
+  echo "Unsupported Python lib dir in $SDK_DIR/lib" >&2
+  exit 1
+fi
+
 cp -R "$SDK_DIR/renpy" "$OUT_DIR/base/renpy"
-cp -R "$SDK_DIR/lib/python2.7" "$OUT_DIR/base/lib/python2.7"
+cp -R "$SDK_DIR/lib/$PY_LIB" "$OUT_DIR/base/lib/$PY_LIB"
 
 rm -rf "$OUT_DIR/base/game"
 cp -R "$GAME_DIR" "$OUT_DIR/base/game"
 
-# Ren'Py launcher turns the top-level renpy.py into base/main.py (without shebang).
-# Additionally, let the iOS app prefer Documents/renpygame/game over the embedded
-# fallback game, so large games can be pushed to the device without rebuilding.
+# Ren'Py launcher turns the top-level renpy.py into base/main.py.
+# Additionally, prefer Documents/renpygame/game over the embedded fallback game,
+# so large games can be pushed to the device without rebuilding the app.
 python3 - "$SDK_DIR/renpy.py" "$OUT_DIR/base/main.py" <<'PY'
 import sys
 
@@ -31,7 +41,7 @@ if lines and lines[0].startswith("#!"):
 text = "\n".join(lines) + "\n"
 
 needle = "    renpy.bootstrap.bootstrap(renpy_base)\n"
-insert = '''    # GameBox Ren'Py: prefer a game placed in Documents/renpygame.
+insert = '''    # RenPyBox: prefer a game placed in Documents/renpygame.
     try:
         candidates = [ ]
         try:
@@ -52,10 +62,12 @@ insert = '''    # GameBox Ren'Py: prefer a game placed in Documents/renpygame.
                 NSSearchPathDomainMask.NSUserDomainMask,
                 ).lastObject()
             try:
-                docs = url.path().UTF8String().decode("utf-8")
+                rv = url.path().UTF8String()
             except Exception:
-                docs = url.path.UTF8String().decode("utf-8")
-            candidates.append(os.path.join(docs, "renpygame"))
+                rv = url.path.UTF8String()
+            if isinstance(rv, bytes):
+                rv = rv.decode("utf-8")
+            candidates.append(os.path.join(rv, "renpygame"))
         except Exception as e:
             print("RenPyBox: NSDocumentDirectory lookup failed:", e)
         for external in candidates:
@@ -74,9 +86,5 @@ text = text.replace(needle, insert, 1)
 open(dst, "w", encoding="utf-8").write(text)
 PY
 
-if [ ! -f "$OUT_DIR/base/game/script_version.txt" ] && [ ! -f "$OUT_DIR/base/game/script_version.rpyc" ]; then
-  printf '%s' "(7, 4, 11)" > "$OUT_DIR/base/game/script_version.txt"
-fi
-
-echo "base assembled:"
+echo "base assembled (python=$PY_LIB):"
 ls -la "$OUT_DIR/base" | head -20

@@ -13,12 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download Ren'Py 7.4.11 SDK and renios
+      - name: Download Ren'Py 8.5.3 SDK and renios
         run: |
           set -euo pipefail
           mkdir -p /tmp/rpy
-          curl -fsSL --retry 3 -o /tmp/rpy/sdk.tar.bz2 https://www.renpy.org/dl/7.4.11/renpy-7.4.11-sdk.tar.bz2
-          curl -fsSL --retry 3 -o /tmp/rpy/renios.zip https://www.renpy.org/dl/7.4.11/renpy-7.4.11-renios.zip
+          curl -fsSL --retry 3 -o /tmp/rpy/sdk.tar.bz2 https://www.renpy.org/dl/8.5.3/renpy-8.5.3-sdk.tar.bz2
+          curl -fsSL --retry 3 -o /tmp/rpy/renios.zip https://www.renpy.org/dl/8.5.3/renpy-8.5.3-renios.zip
           tar -xjf /tmp/rpy/sdk.tar.bz2 -C /tmp/rpy
           unzip -q /tmp/rpy/renios.zip -d /tmp/rpy/renios
 
@@ -26,10 +26,10 @@ jobs:
         run: |
           chmod +x renpy/build_renpy_ios.sh
           bash renpy/build_renpy_ios.sh \
-            /tmp/rpy/renpy-7.4.11-sdk \
+            /tmp/rpy/renpy-8.5.3-sdk \
             /tmp/rpy/renios/renios \
             /tmp/rpy/RenPyApp \
-            /tmp/rpy/renpy-7.4.11-sdk/the_question/game
+            /tmp/rpy/renpy-8.5.3-sdk/the_question/game
 
       - name: Build (Release, unsigned)
         run: |
