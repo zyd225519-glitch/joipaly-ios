@@ -1,0 +1,64 @@
+name: build-renpy
+
+on:
+  push:
+    paths:
+      - 'renpy/**'
+      - '.github/workflows/build-renpy.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Ren'Py 7.4.11 SDK and renios
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rpy
+          curl -fsSL --retry 3 -o /tmp/rpy/sdk.tar.bz2 https://www.renpy.org/dl/7.4.11/renpy-7.4.11-sdk.tar.bz2
+          curl -fsSL --retry 3 -o /tmp/rpy/renios.zip https://www.renpy.org/dl/7.4.11/renpy-7.4.11-renios.zip
+          tar -xjf /tmp/rpy/sdk.tar.bz2 -C /tmp/rpy
+          unzip -q /tmp/rpy/renios.zip -d /tmp/rpy/renios
+
+      - name: Assemble Xcode project (The Question sample)
+        run: |
+          chmod +x renpy/build_renpy_ios.sh
+          bash renpy/build_renpy_ios.sh \
+            /tmp/rpy/renpy-7.4.11-sdk \
+            /tmp/rpy/renios/renios \
+            /tmp/rpy/RenPyApp \
+            /tmp/rpy/renpy-7.4.11-sdk/the_question/game
+
+      - name: Build (Release, unsigned)
+        run: |
+          set -euo pipefail
+          cd /tmp/rpy/RenPyApp
+          xcodebuild -project prototype.xcodeproj \
+            -scheme prototype \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PRODUCT_BUNDLE_IDENTIFIER=com.gb.renpybox \
+            PRODUCT_NAME=RenPyBox \
+            build 2>&1 | tail -80
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APP=$(find /tmp/rpy/RenPyApp/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP"
+          ls -la "$APP" | head -30
+          python3 tools/mkipa.py "$APP" -o dist/RenPyBox.ipa
+          python3 tools/mkipa.py --check dist/RenPyBox.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RenPyBox-ipa
+          path: dist/RenPyBox.ipa
