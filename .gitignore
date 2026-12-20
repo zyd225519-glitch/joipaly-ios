@@ -1,0 +1,17 @@
+# XcodeGen 生成物
+GameBox.xcodeproj/
+
+# 构建产物
+build/
+dist/
+DerivedData/
+
+# macOS
+.DS_Store
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+
+# 打包中间物
+*.ipa

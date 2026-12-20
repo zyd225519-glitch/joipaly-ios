@@ -1,0 +1,57 @@
+name: build-ipa
+
+# 在 GitHub macOS runner 上生成 Xcode 工程并编译出未签名 IPA。
+# 产物在 Actions 的 artifact 里：GameBox.ipa
+on:
+  push:
+    paths:
+      - 'project.yml'
+      - 'Sources/**'
+      - 'tools/**'
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project GameBox.xcodeproj \
+            -scheme GameBox \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Locate app bundle
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)
+          if [ -z "$APP" ]; then echo "no .app found"; ls -R build/Build/Products || true; exit 1; fi
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          ls -la "$APP"
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist
+          python3 tools/mkipa.py "$APP" -o dist/GameBox.ipa
+          python3 tools/mkipa.py --check dist/GameBox.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameBox-ipa
+          path: dist/GameBox.ipa
+          if-no-files-found: error

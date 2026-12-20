@@ -1,0 +1,183 @@
+import Foundation
+import ZIPFoundation
+
+/// 导入结果：成功 / 失败原因。
+enum ImportError: LocalizedError {
+    case notAZip(String)
+    case unzipFailed(String)
+    case noIndexHTML
+
+    var errorDescription: String? {
+        switch self {
+        case .notAZip(let p): return "不是有效的压缩包：\(p)"
+        case .unzipFailed(let m): return "解压失败：\(m)"
+        case .noIndexHTML: return "包里没找到 index.html（RPG Maker MV/MZ、Tyrano 或普通 HTML5 游戏才有）"
+        }
+    }
+}
+
+final class GameStore: ObservableObject {
+    @Published private(set) var games: [Game] = []
+
+    private let root: URL
+    private let indexURL: URL
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        root = docs.appendingPathComponent("Games", isDirectory: true)
+        indexURL = docs.appendingPathComponent("games.json")
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        load()
+    }
+
+    // MARK: - 持久化
+
+    private func load() {
+        guard let data = try? Data(contentsOf: indexURL),
+              let list = try? JSONDecoder().decode([Game].self, from: data) else { return }
+        games = list
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(games) {
+            try? data.write(to: indexURL, options: .atomic)
+        }
+    }
+
+    // MARK: - 导入
+
+    /// 从 zip / apk 导入游戏。
+    func importArchive(from url: URL, displayName: String) throws -> Game {
+        let id = UUID()
+        let dest = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let archive: Archive
+        do {
+            archive = try Archive(url: url, accessMode: .read)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            throw ImportError.notAZip(url.lastPathComponent)
+        }
+
+        do {
+            try unzip(archive, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            throw ImportError.unzipFailed(error.localizedDescription)
+        }
+
+        guard let entry = detectEntry(in: dest), let engine = detectEngine(directory: dest, entry: entry) else {
+            try? FileManager.default.removeItem(at: dest)
+            throw ImportError.noIndexHTML
+        }
+
+        var name = displayName
+            .replacingOccurrences(of: ".zip", with: "")
+            .replacingOccurrences(of: ".apk", with: "")
+        if name.isEmpty { name = "Game" }
+
+        let game = Game(id: id, name: name, engine: engine, directory: dest,
+                        entry: entry, addedAt: Date())
+        games.append(game)
+        save()
+        return game
+    }
+
+    func delete(_ game: Game) {
+        try? FileManager.default.removeItem(at: game.directory)
+        games.removeAll { $0.id == game.id }
+        save()
+    }
+
+    func rename(_ game: Game, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let i = games.firstIndex(where: { $0.id == game.id }) else { return }
+        games[i].name = trimmed
+        save()
+    }
+
+    // MARK: - 解压
+
+    private func unzip(_ archive: Archive, to dest: URL) throws {
+        for entry in archive {
+            let path = entry.path
+            // 防御路径穿越 / 绝对路径
+            if path.hasPrefix("/") || path.contains("../") { continue }
+            let out = dest.appendingPathComponent(path)
+            if entry.type == .directory {
+                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                continue
+            }
+            try FileManager.default.createDirectory(at: out.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try archive.extract(entry, to: out)
+        }
+    }
+
+    // MARK: - 引擎识别
+
+    /// 在解压目录里找 index.html。优先 www 目录，再取最浅的。
+    private func detectEntry(in root: URL) -> String? {
+        var best: (String, Int)? = nil
+
+        func consider(_ dir: URL, _ rel: String) {
+            guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("index.html").path) else { return }
+            let depth = rel.split(separator: "/").count
+            let isWww = rel.hasSuffix("www") || rel == "www"
+            guard let cur = best else { best = (rel, depth); return }
+            let curWww = cur.0.hasSuffix("www") || cur.0 == "www"
+            if isWww && !curWww {
+                best = (rel, depth)
+            } else if isWww == curWww && depth < cur.1 {
+                best = (rel, depth)
+            }
+        }
+
+        func walk(_ dir: URL, _ rel: String, _ depth: Int) {
+            guard depth <= 4 else { return }
+            guard let items = try? FileManager.default.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+            for item in items {
+                var isDir: ObjCBool = false
+                FileManager.default.fileExists(atPath: item.path, isDirectory: &isDir)
+                guard isDir.boolValue else { continue }
+                let childRel = rel.isEmpty ? item.lastPathComponent : rel + "/" + item.lastPathComponent
+                consider(item, childRel)
+                walk(item, childRel, depth + 1)
+            }
+        }
+
+        consider(root, "")
+        walk(root, "", 0)
+        return best?.0
+    }
+
+    private func detectEngine(directory: URL, entry: String) -> String? {
+        let base = directory.appendingPathComponent(entry)
+        // RPG Maker MV：js/rpg_core.js + js/plugins.js
+        if fileExists(base, "js/rpg_core.js") || fileExists(base, "js/plugins.js") {
+            return "rpgmv"
+        }
+        // RPG Maker MZ：js/rmmz_core.js
+        if fileExists(base, "js/rmmz_core.js") {
+            return "rpgmz"
+        }
+        // Tyrano：tyrano/ 目录
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: base.appendingPathComponent("tyrano").path, isDirectory: &isDir),
+           isDir.boolValue {
+            return "tyrano"
+        }
+        if let data = try? Data(contentsOf: base.appendingPathComponent("package.json")),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let name = obj["name"] as? String, name.localizedCaseInsensitiveContains("rpgmv") {
+            return "rpgmv"
+        }
+        return "html5"
+    }
+
+    private func fileExists(_ base: URL, _ rel: String) -> Bool {
+        FileManager.default.fileExists(atPath: base.appendingPathComponent(rel).path)
+    }
+}
