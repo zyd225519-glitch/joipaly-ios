@@ -140,7 +140,7 @@ final class GameStore: ObservableObject {
                         need += Int64(entry.uncompressedSize)
                     }
                 }
-                let attrs = try? FileManager.default.attributesOfFileSystem(forPath: renpyRoot.path)
+                let attrs = try? FileManager.default.attributesOfFileSystem(forPath: renpyDest.deletingLastPathComponent().path)
                 let free = (attrs?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
                 if free < need + 200 * 1024 * 1024 {
                     throw ImportError.notEnoughSpace(need: need, free: free)
