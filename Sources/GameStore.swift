@@ -39,7 +39,15 @@ final class GameStore: ObservableObject {
 
     private func load() {
         guard let data = try? Data(contentsOf: indexURL),
-              let list = try? JSONDecoder().decode([Game].self, from: data) else { return }
+              var list = try? JSONDecoder().decode([Game].self, from: data) else { return }
+        // SideStore/系统更新可能更换 App 数据容器 UUID；games.json 里存的是旧绝对路径。
+        // 游戏目录始终位于“当前 Documents/Games/<id>”，这里按当前容器重新定位。
+        for i in list.indices {
+            let rebased = root.appendingPathComponent(list[i].id.uuidString, isDirectory: true)
+            if FileManager.default.fileExists(atPath: rebased.path) {
+                list[i].directory = rebased
+            }
+        }
         games = list
     }
 
