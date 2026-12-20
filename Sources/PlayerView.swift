@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 /// 全屏游戏播放器：本地 HTTP 服务 + WKWebView。
@@ -10,6 +11,7 @@ struct PlayerView: View {
     @State private var server: LocalHTTPServer?
     @State private var url: URL?
     @State private var errorText: String?
+    @State private var forcedLandscape = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -48,10 +50,41 @@ struct PlayerView: View {
         }
         .background(Color.black)
         .statusBar(hidden: true)
-        .onAppear { startServer() }
+        .onAppear {
+            startServer()
+            if game.engine != "html5" {
+                forceLandscape()
+            }
+        }
         .onDisappear {
             server?.stop()
             server = nil
+            if forcedLandscape {
+                restorePortrait()
+            }
+        }
+    }
+
+    private func forceLandscape() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first else { return }
+        forcedLandscape = true
+        if #available(iOS 16.0, *) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+        } else {
+            UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    private func restorePortrait() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first else { return }
+        if #available(iOS 16.0, *) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+        } else {
+            UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
@@ -92,6 +125,9 @@ struct WebView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.scrollView.bounces = false
         web.scrollView.isScrollEnabled = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.backgroundColor = .black
+        web.backgroundColor = .black
         web.load(URLRequest(url: url))
         return web
     }
@@ -106,6 +142,44 @@ enum NWShims {
     (function () {
       'use strict';
       window.__GAMEBOX__ = true;
+
+      function applyViewport() {
+        var head = document.head;
+        if (!head) return false;
+        var metas = head.querySelectorAll('meta[name="viewport"]');
+        for (var i = 0; i < metas.length; i++) { metas[i].parentNode.removeChild(metas[i]); }
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+        head.appendChild(meta);
+        if (!document.getElementById('gameboxFitStyle')) {
+          var style = document.createElement('style');
+          style.id = 'gameboxFitStyle';
+          style.textContent = 'html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden;background:#000;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;}';
+          head.appendChild(style);
+        }
+        return true;
+      }
+      if (!applyViewport()) {
+        var vpTimer = setInterval(function () {
+          if (applyViewport()) clearInterval(vpTimer);
+        }, 20);
+      }
+      document.addEventListener('DOMContentLoaded', function () {
+        applyViewport();
+      }, { once: true });
+
+      // RPG Maker MZ 在移动浏览器模式下只用 90% 屏幕高度；这里改成占满整个屏幕。
+      var fitTimer = setInterval(function () {
+        if (typeof Graphics === 'undefined' || !Graphics || Graphics.__gameboxFullscreen) return;
+        if (typeof Graphics._stretchWidth !== 'function' || typeof Graphics._stretchHeight !== 'function') return;
+        Graphics.__gameboxFullscreen = true;
+        Graphics._stretchWidth = function () { return document.documentElement.clientWidth; };
+        Graphics._stretchHeight = function () { return document.documentElement.clientHeight; };
+        clearInterval(fitTimer);
+      }, 20);
+      setTimeout(function () { clearInterval(fitTimer); }, 30000);
+
       window.addEventListener('error', function (e) {
         try { console.warn('[GameBox] ' + (e.message || e)); } catch (err) {}
       });
