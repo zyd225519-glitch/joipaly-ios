@@ -206,11 +206,12 @@ final class GameStore: ObservableObject {
 
     private static func detectEngine(directory: URL, entry: String) -> String? {
         let base = directory.appendingPathComponent(entry).deletingLastPathComponent()
-        if fileExists(base, "js/rpg_core.js") || fileExists(base, "js/plugins.js") {
-            return "rpgmv"
-        }
+        // RPG Maker MZ 也有 js/plugins.js，必须先判断 rmmz_core.js，否则会误识别成 MV
         if fileExists(base, "js/rmmz_core.js") {
             return "rpgmz"
+        }
+        if fileExists(base, "js/rpg_core.js") || fileExists(base, "js/plugins.js") {
+            return "rpgmv"
         }
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: base.appendingPathComponent("tyrano").path, isDirectory: &isDir),
