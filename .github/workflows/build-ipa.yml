@@ -73,8 +73,74 @@ jobs:
           python3 tools/mkipa.py "$APP" -o dist/GameBox.ipa
           python3 tools/mkipa.py --check dist/GameBox.ipa
 
+      - name: Build simulator app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project GameBox.xcodeproj \
+            -scheme GameBox \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build_sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tail -40
+
+      - name: Simulator smoke test (GameBox + Ren'Py mode)
+        run: |
+          set -euo pipefail
+          APP=$(find build_sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' -type d | head -n 1)
+          echo "SIM APP=$APP"
+          xcrun simctl list devices available -j > /tmp/simdevices.json
+          UDID=$(python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/simdevices.json'))['devices']
+          for runtime, devs in d.items():
+              for dev in devs:
+                  if dev.get('isAvailable') and dev.get('name', '').startswith('iPhone'):
+                      print(dev['udid'])
+                      raise SystemExit
+          PY
+          )
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          echo "--- normal mode launch ---"
+          xcrun simctl launch "$UDID" com.gb.gamebox > /tmp/gb_launch1.log 2>&1 || echo "normal launch exit=$?" >> /tmp/gb_launch1.log
+          cat /tmp/gb_launch1.log || true
+          sleep 8
+          xcrun simctl io "$UDID" screenshot dist/sim_gamebox.png || true
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" com.gb.gamebox data 2>/dev/null || true)
+          echo "DATA=$CONTAINER"
+          echo "--- switch to Ren'Py mode ---"
+          xcrun simctl terminate "$UDID" com.gb.gamebox 2>/dev/null || true
+          if [ -n "$CONTAINER" ]; then
+            touch "$CONTAINER/Documents/renpy_mode"
+            xcrun simctl launch "$UDID" com.gb.gamebox > /tmp/gb_launch2.log 2>&1 || echo "renpy launch exit=$?" >> /tmp/gb_launch2.log
+          fi
+          cat /tmp/gb_launch2.log || true
+          sleep 25
+          xcrun simctl io "$UDID" screenshot dist/sim_renpy.png || true
+          xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "GameBox"' > /tmp/gb_sim_log.txt 2>&1 || true
+          echo "--- app log tail ---"
+          tail -80 /tmp/gb_sim_log.txt || true
+          cp /tmp/gb_launch1.log /tmp/gb_launch2.log /tmp/gb_sim_log.txt dist/ 2>/dev/null || true
+          ls -la dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: GameBox-ipa
           path: dist/GameBox.ipa
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameBox-simtest
+          path: |
+            dist/sim_gamebox.png
+            dist/sim_renpy.png
+            dist/gb_launch1.log
+            dist/gb_launch2.log
+            dist/gb_sim_log.txt
