@@ -6,13 +6,15 @@ enum ImportError: LocalizedError {
     case notAZip(String)
     case unzipFailed(String)
     case noIndexHTML
+    case noRenpyGame
     case notEnoughSpace(need: Int64, free: Int64)
 
     var errorDescription: String? {
         switch self {
         case .notAZip(let p): return "不是有效的压缩包：\(p)"
         case .unzipFailed(let m): return "解压失败：\(m)"
-        case .noIndexHTML: return "包里没找到 index.html（RPG Maker MV/MZ、Tyrano 或普通 HTML5 游戏才有）"
+        case .noIndexHTML: return "包里没找到 index.html，也没有检测到 Ren'Py 游戏数据（RPG Maker MV/MZ、Tyrano、HTML5 或 Ren'Py）"
+        case .noRenpyGame: return "压缩包里有 game/ 目录，但没有找到 Ren'Py 脚本（.rpyc / .rpa）"
         case .notEnoughSpace(let need, let free):
             return String(format: "手机可用空间不足：解压需要约 %.1f GB，当前只有 %.1f GB。请先清理空间再导入。",
                           Double(need) / 1_073_741_824.0, Double(free) / 1_073_741_824.0)
@@ -24,15 +26,20 @@ final class GameStore: ObservableObject {
     @Published private(set) var games: [Game] = []
     @Published var isImporting = false
 
+    private let docs: URL
     private let root: URL
+    private let renpyRoot: URL
     private let indexURL: URL
 
     init() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = docs.appendingPathComponent("Games", isDirectory: true)
+        renpyRoot = docs.appendingPathComponent("RenPyGames", isDirectory: true)
         indexURL = docs.appendingPathComponent("games.json")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: renpyRoot, withIntermediateDirectories: true)
         load()
+        adoptLegacyRenpyGame()
     }
 
     // MARK: - 持久化
@@ -41,11 +48,22 @@ final class GameStore: ObservableObject {
         guard let data = try? Data(contentsOf: indexURL),
               var list = try? JSONDecoder().decode([Game].self, from: data) else { return }
         // SideStore/系统更新可能更换 App 数据容器 UUID；games.json 里存的是旧绝对路径。
-        // 游戏目录始终位于“当前 Documents/Games/<id>”，这里按当前容器重新定位。
+        // 按当前容器重新定位游戏目录。
         for i in list.indices {
-            let rebased = root.appendingPathComponent(list[i].id.uuidString, isDirectory: true)
-            if FileManager.default.fileExists(atPath: rebased.path) {
-                list[i].directory = rebased
+            if list[i].engine == "renpy" {
+                let rebased = renpyRoot.appendingPathComponent(list[i].id.uuidString, isDirectory: true)
+                let legacy = docs.appendingPathComponent("renpygame", isDirectory: true)
+                if FileManager.default.fileExists(atPath: rebased.path) {
+                    list[i].directory = rebased
+                } else if list[i].directory.lastPathComponent == "renpygame",
+                          FileManager.default.fileExists(atPath: legacy.path) {
+                    list[i].directory = legacy
+                }
+            } else {
+                let rebased = root.appendingPathComponent(list[i].id.uuidString, isDirectory: true)
+                if FileManager.default.fileExists(atPath: rebased.path) {
+                    list[i].directory = rebased
+                }
             }
         }
         games = list
@@ -57,6 +75,43 @@ final class GameStore: ObservableObject {
         }
     }
 
+    /// 旧版把 Ren'Py 数据放在 Documents/renpygame；第一次升级后迁移进 RenPyGames/<id>，
+    /// 让它和之后导入的 Ren'Py 游戏一样出现在游戏库里。
+    private func adoptLegacyRenpyGame() {
+        let legacy = docs.appendingPathComponent("renpygame", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: legacy.appendingPathComponent("game/script.rpyc").path) else {
+            return
+        }
+        if games.contains(where: {
+            $0.engine == "renpy" &&
+            $0.directory.standardizedFileURL.path == legacy.standardizedFileURL.path
+        }) {
+            return
+        }
+
+        let id = UUID()
+        let target = renpyRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+        var finalDir = legacy
+        do {
+            try FileManager.default.createDirectory(at: renpyRoot, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: legacy, to: target)
+            finalDir = target
+        } catch {
+            finalDir = legacy
+        }
+
+        var name = "Ren'Py 游戏"
+        if let n = try? String(contentsOf: finalDir.appendingPathComponent("name.txt"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+            name = n
+        }
+
+        let game = Game(id: id, name: name, engine: "renpy", directory: finalDir,
+                        entry: "game/script.rpyc", addedAt: Date(), serverPort: nil)
+        games.append(game)
+        save()
+    }
+
     // MARK: - 导入（解压在后台线程，避免大包卡死 UI）
 
     func importArchiveAsync(from url: URL, displayName: String) async throws -> Game {
@@ -64,52 +119,80 @@ final class GameStore: ObservableObject {
         defer { isImporting = false }
 
         let id = UUID()
-        let dest = root.appendingPathComponent(id.uuidString, isDirectory: true)
-        var name = displayName
-            .replacingOccurrences(of: ".zip", with: "")
-            .replacingOccurrences(of: ".apk", with: "")
-        if name.isEmpty { name = "Game" }
+        let webDest = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        let renpyDest = renpyRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+        var name = (displayName as NSString).deletingPathExtension
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = "Game" }
 
-        let result: (entry: String, engine: String) = try await Task.detached(priority: .userInitiated) {
-            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
-
+        let result: (entry: String, engine: String, directory: URL) = try await Task.detached(priority: .userInitiated) {
             let archive: Archive
             do {
                 archive = try Archive(url: url, accessMode: .read)
             } catch {
-                try? FileManager.default.removeItem(at: dest)
                 throw ImportError.notAZip(url.lastPathComponent)
             }
 
-            // 导入前先估算所需空间，避免解压到一半失败
+            // Ren'Py: APK (assets/game 或带 x- 前缀的 assets/x-game) 或 PC zip (game/)。
+            if let layout = GameStore.detectRenpyLayout(archive) {
+                var need: Int64 = 0
+                for entry in archive {
+                    if GameStore.renpyRelativePath(entry.path, layout: layout) != nil {
+                        need += Int64(entry.uncompressedSize)
+                    }
+                }
+                let attrs = try? FileManager.default.attributesOfFileSystem(forPath: renpyRoot.path)
+                let free = (attrs?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+                if free < need + 200 * 1024 * 1024 {
+                    throw ImportError.notEnoughSpace(need: need, free: free)
+                }
+
+                let gameDir = renpyDest.appendingPathComponent("game", isDirectory: true)
+                do {
+                    try? FileManager.default.removeItem(at: renpyDest)
+                    try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+                    try GameStore.unzipRenpy(archive, layout: layout, to: gameDir)
+                } catch {
+                    try? FileManager.default.removeItem(at: renpyDest)
+                    throw ImportError.unzipFailed(error.localizedDescription)
+                }
+                guard GameStore.hasRenpyScripts(gameDir) else {
+                    try? FileManager.default.removeItem(at: renpyDest)
+                    throw ImportError.noRenpyGame
+                }
+                return ("game/script.rpyc", "renpy", renpyDest)
+            }
+
+            // HTML5 / RPG Maker MV/MZ / Tyrano
+            try FileManager.default.createDirectory(at: webDest, withIntermediateDirectories: true)
+
             var need: Int64 = 0
             for entry in archive where !GameStore.shouldSkip(entry.path) {
                 need += Int64(entry.uncompressedSize)
             }
-            let attrs = try? FileManager.default.attributesOfFileSystem(forPath: dest.path)
+            let attrs = try? FileManager.default.attributesOfFileSystem(forPath: webDest.path)
             let free = (attrs?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
             if free < need + 200 * 1024 * 1024 {
-                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.removeItem(at: webDest)
                 throw ImportError.notEnoughSpace(need: need, free: free)
             }
 
             do {
-                try GameStore.unzip(archive, to: dest)
+                try GameStore.unzip(archive, to: webDest)
             } catch {
-                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.removeItem(at: webDest)
                 throw ImportError.unzipFailed(error.localizedDescription)
             }
 
-            guard let entry = GameStore.detectEntry(in: dest),
-                  let engine = GameStore.detectEngine(directory: dest, entry: entry) else {
-                try? FileManager.default.removeItem(at: dest)
+            guard let entry = GameStore.detectEntry(in: webDest),
+                  let engine = GameStore.detectEngine(directory: webDest, entry: entry) else {
+                try? FileManager.default.removeItem(at: webDest)
                 throw ImportError.noIndexHTML
             }
-            return (entry, engine)
+            return (entry, engine, webDest)
         }.value
 
-        let port = allocatePort(seed: id)
-        let game = Game(id: id, name: name, engine: result.engine, directory: dest,
+        let port: UInt16? = result.engine == "renpy" ? nil : allocatePort(seed: id)
+        let game = Game(id: id, name: name, engine: result.engine, directory: result.directory,
                         entry: result.entry, addedAt: Date(), serverPort: port)
         games.append(game)
         save()
@@ -142,7 +225,7 @@ final class GameStore: ObservableObject {
         save()
     }
 
-    // MARK: - 解压
+    // MARK: - HTML5 解压
 
     private static func shouldSkip(_ path: String) -> Bool {
         let lower = path.lowercased()
@@ -174,7 +257,119 @@ final class GameStore: ObservableObject {
         }
     }
 
-    // MARK: - 引擎识别
+    // MARK: - Ren'Py 解包与识别
+
+    private struct RenpyLayout {
+        let prefix: String
+        let stripX: Bool
+    }
+
+    private static func normalizeZipPath(_ raw: String) -> String {
+        var path = raw
+        while path.hasPrefix("./") { path.removeFirst(2) }
+        return path
+    }
+
+    /// 找出 Ren'Py 的 game 目录前缀。支持：
+    ///  assets/x-game/  （某些 APK 给每层路径加了 x- 前缀）
+    ///  assets/game/    （标准 Ren'Py APK）
+    ///  game/ 或 <任意顶级目录>/game/ （PC zip）
+    /// 只接受其下至少含一个 .rpyc / .rpa / .rpymc 的候选项。
+    private static func detectRenpyLayout(_ archive: Archive) -> RenpyLayout? {
+        var candidates: [String: (layout: RenpyLayout, score: Int)] = [:]
+        var scriptPrefixes = Set<String>()
+
+        for entry in archive {
+            let p = normalizeZipPath(entry.path)
+            let lower = p.lowercased()
+            var found: (prefix: String, stripX: Bool, score: Int)? = nil
+
+            if lower.hasPrefix("assets/x-game/") {
+                found = ("assets/x-game/", true, 100)
+            } else if lower.hasPrefix("assets/game/") {
+                found = ("assets/game/", false, 80)
+            } else if lower == "game" || lower.hasPrefix("game/") {
+                found = ("game/", false, 60)
+            } else if let r = p.range(of: "/game/", options: .caseInsensitive) {
+                let prefix = String(p[..<r.lowerBound]) + "/game/"
+                found = (prefix, false, 40)
+            }
+
+            guard let f = found else { continue }
+            if candidates[f.prefix] == nil {
+                candidates[f.prefix] = (RenpyLayout(prefix: f.prefix, stripX: f.stripX), f.score)
+            }
+            if lower.hasSuffix(".rpyc") || lower.hasSuffix(".rpy") ||
+                lower.hasSuffix(".rpa") || lower.hasSuffix(".rpymc") || lower.hasSuffix(".rpym") {
+                scriptPrefixes.insert(f.prefix)
+            }
+        }
+
+        var best: (layout: RenpyLayout, score: Int)?
+        for (key, c) in candidates where scriptPrefixes.contains(key) {
+            if best == nil ||
+                c.score > best!.score ||
+                (c.score == best!.score && c.layout.prefix.count < best!.layout.prefix.count) {
+                best = c
+            }
+        }
+        return best?.layout
+    }
+
+    /// 把归档条目的路径转换成 game/ 下的相对路径；返回 nil 表示跳过。
+    private static func renpyRelativePath(_ raw: String, layout: RenpyLayout) -> String? {
+        let p = normalizeZipPath(raw)
+        guard p.lowercased().hasPrefix(layout.prefix.lowercased()) else { return nil }
+        var rest = String(p.dropFirst(layout.prefix.count))
+        if rest.hasSuffix("/") { rest.removeLast() }
+        var comps = rest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if layout.stripX {
+            comps = comps.map { $0.hasPrefix("x-") ? String($0.dropFirst(2)) : $0 }
+        }
+        if comps.contains("..") { return nil }
+        let rel = comps.joined(separator: "/")
+        if rel.isEmpty { return nil }
+
+        let lower = rel.lowercased()
+        let last = (lower as NSString).lastPathComponent
+        if lower == "cache" || lower == "saves" || lower.hasPrefix("cache/") || lower.hasPrefix("saves/") {
+            return nil
+        }
+        if last.hasSuffix(".exe") || last.hasSuffix(".dll") || last.hasSuffix(".so") { return nil }
+        if lower.contains("chromedriver") || last == "desktop.ini" { return nil }
+        return rel
+    }
+
+    private static func unzipRenpy(_ archive: Archive, layout: RenpyLayout, to gameDir: URL) throws {
+        for entry in archive {
+            guard let rel = renpyRelativePath(entry.path, layout: layout) else { continue }
+            let out = gameDir.appendingPathComponent(rel)
+            if entry.type == .directory {
+                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                continue
+            }
+            try FileManager.default.createDirectory(at: out.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try archive.extract(entry, to: out)
+        }
+    }
+
+    private static func hasRenpyScripts(_ gameDir: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: gameDir.appendingPathComponent("script.rpyc").path) {
+            return true
+        }
+        if let en = FileManager.default.enumerator(at: gameDir, includingPropertiesForKeys: nil) {
+            for case let url as URL in en {
+                let ext = url.pathExtension.lowercased()
+                if ext == "rpyc" || ext == "rpy" || ext == "rpa" || ext == "rpymc" || ext == "rpym" {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // MARK: - HTML5 引擎识别
 
     /// 在解压目录里找 index.html。优先 www 目录，再取最浅的；返回相对入口文件路径。
     private static func detectEntry(in root: URL) -> String? {

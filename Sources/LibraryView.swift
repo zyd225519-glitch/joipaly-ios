@@ -12,19 +12,19 @@ struct LibraryView: View {
     @State private var newName = ""
     @State private var showingLocalFiles = false
     @State private var showingRenpyAlert = false
-    @State private var hasRenpyGame = false
+    @State private var renpyGameToLaunch: Game?
 
     var body: some View {
         NavigationView {
             Group {
-                if store.games.isEmpty && !hasRenpyGame {
+                if store.games.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "gamecontroller")
                             .font(.system(size: 44))
                             .foregroundColor(.secondary)
                         Text("还没有游戏")
                             .font(.headline)
-                        Text("导入 RPG Maker MV/MZ、Tyrano 或任意 HTML5 游戏的 zip/apk")
+                        Text("导入 RPG Maker MV/MZ、Tyrano、HTML5 或 Ren'Py 游戏的 zip/apk")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -34,31 +34,14 @@ struct LibraryView: View {
                     }
                 } else {
                     List {
-                        if hasRenpyGame {
-                            Section {
-                                Button {
-                                    showingRenpyAlert = true
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("Ren'Py 游戏")
-                                                .font(.body)
-                                            Text("Documents/renpygame")
-                                                .font(.caption)
-                                                .foregroundColor(.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "play.circle.fill")
-                                            .font(.title2)
-                                    }
-                                }
-                            } footer: {
-                                Text("点击后 GameBox 会退出，重新打开即可进入 Ren'Py 模式。")
-                            }
-                        }
                         ForEach(store.games) { game in
                             Button {
-                                playing = game
+                                if game.engine == "renpy" {
+                                    renpyGameToLaunch = game
+                                    showingRenpyAlert = true
+                                } else {
+                                    playing = game
+                                }
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -151,26 +134,26 @@ struct LibraryView: View {
         } message: {
             Text("给这个游戏起个名字")
         }
-        .onAppear {
-            refreshRenpyState()
-        }
         .alert("启动 Ren'Py 游戏", isPresented: $showingRenpyAlert) {
-            Button("取消", role: .cancel) {}
-            Button("退出并重启") { enterRenpyMode() }
+            Button("取消", role: .cancel) { renpyGameToLaunch = nil }
+            Button("退出并重启") {
+                if let game = renpyGameToLaunch { enterRenpyMode(game) }
+            }
         } message: {
-            Text("Ren'Py 游戏需要以 Ren'Py 模式重新打开 GameBox。点击“退出并重启”后应用会退出，请手动重新打开 GameBox。")
+            Text("“\(renpyGameTitle)”需要以 Ren'Py 模式重新打开 GameBox。点击“退出并重启”后应用会退出，请手动重新打开 GameBox。")
         }
     }
 
-    private func refreshRenpyState() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        hasRenpyGame = FileManager.default.fileExists(
-            atPath: docs.appendingPathComponent("renpygame/game/script.rpyc").path
-        )
+    private var renpyGameTitle: String {
+        renpyGameToLaunch?.name ?? "Ren'Py 游戏"
     }
 
-    private func enterRenpyMode() {
+    private func enterRenpyMode(_ game: Game) {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let targetPath = game.directory.path
+        let docsPath = docs.path.hasSuffix("/") ? docs.path : docs.path + "/"
+        let target = targetPath.hasPrefix(docsPath) ? String(targetPath.dropFirst(docsPath.count)) : targetPath
+        try? Data(target.utf8).write(to: docs.appendingPathComponent("renpy_target"), options: .atomic)
         try? Data("1".utf8).write(to: docs.appendingPathComponent("renpy_mode"), options: .atomic)
         fflush(stdout)
         exit(0)

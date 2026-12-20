@@ -1,5 +1,5 @@
 #!/bin/bash
-# Assemble a Ren'Py iOS Xcode project from an SDK and its matching renios template.
+# Assemble a Ren'Py iOS runtime base from an SDK and its matching renios template.
 # Usage: build_renpy_ios.sh SDK_DIR RENIOS_DIR OUT_DIR GAME_DIR
 set -euo pipefail
 
@@ -29,8 +29,11 @@ rm -rf "$OUT_DIR/base/game"
 cp -R "$GAME_DIR" "$OUT_DIR/base/game"
 
 # Ren'Py launcher turns the top-level renpy.py into base/main.py.
-# Additionally, prefer Documents/renpygame/game over the embedded fallback game,
-# so large games can be pushed to the device without rebuilding the app.
+# GameBox patches:
+#  1. select the game from Documents/renpy_target (relative or absolute), then
+#     fall back to Documents/renpygame and finally the embedded game;
+#  2. isolate saves and persistent data per selected game under
+#     Documents/RenPySaves/<game key> so multiple Ren'Py games do not collide.
 python3 - "$SDK_DIR/renpy.py" "$OUT_DIR/base/main.py" <<'PY'
 import sys
 
@@ -41,15 +44,16 @@ if lines and lines[0].startswith("#!"):
 text = "\n".join(lines) + "\n"
 
 needle = "    renpy.bootstrap.bootstrap(renpy_base)\n"
-insert = '''    # RenPyBox: prefer a game placed in Documents/renpygame.
+insert = '''    # GameBox Ren'Py: select a game from Documents/renpy_target, then legacy
+    # Documents/renpygame, then the embedded game.
     try:
-        candidates = [ ]
+        docs_dirs = [ ]
         try:
             home = os.environ.get("HOME", "")
             if home:
-                candidates.append(os.path.join(home, "Documents", "renpygame"))
+                docs_dirs.append(os.path.join(home, "Documents"))
         except Exception as e:
-            print("RenPyBox: HOME lookup failed:", e)
+            print("RenPy: HOME lookup failed:", e)
         try:
             from pyobjus import autoclass
             from pyobjus.objc_py_types import enum
@@ -62,27 +66,81 @@ insert = '''    # RenPyBox: prefer a game placed in Documents/renpygame.
                 NSSearchPathDomainMask.NSUserDomainMask,
                 ).lastObject()
             try:
-                rv = url.path().UTF8String()
+                ns_docs = url.path().UTF8String()
             except Exception:
-                rv = url.path.UTF8String()
-            if isinstance(rv, bytes):
-                rv = rv.decode("utf-8")
-            candidates.append(os.path.join(rv, "renpygame"))
+                ns_docs = url.path.UTF8String()
+            if isinstance(ns_docs, bytes):
+                ns_docs = ns_docs.decode("utf-8")
+            docs_dirs.append(ns_docs)
         except Exception as e:
-            print("RenPyBox: NSDocumentDirectory lookup failed:", e)
+            print("RenPy: NSDocumentDirectory lookup failed:", e)
+
+        candidates = [ ]
+        for docs in docs_dirs:
+            try:
+                target_file = os.path.join(docs, "renpy_target")
+                if os.path.isfile(target_file):
+                    target = open(target_file, "r", encoding="utf-8", errors="replace").read().strip()
+                    if target:
+                        if not os.path.isabs(target):
+                            target = os.path.join(docs, target)
+                        candidates.append(target)
+            except Exception as e:
+                print("RenPy: target lookup failed:", e)
+        for docs in docs_dirs:
+            candidates.append(os.path.join(docs, "renpygame"))
+
+        selected = None
         for external in candidates:
             if external and os.path.isdir(os.path.join(external, "game")):
-                sys.argv = [ sys.argv[0], external ]
-                print("RenPyBox: using external game at", external)
+                selected = external
                 break
+        if selected:
+            save_key = os.path.basename(selected.rstrip("/")) or "default"
+            os.environ["GAMEBOX_RENPY_SAVE_KEY"] = save_key
+            sys.argv = [ sys.argv[0], selected ]
+            print("RenPy: using external game at", selected)
+        else:
+            os.environ["GAMEBOX_RENPY_SAVE_KEY"] = "embedded"
     except Exception as e:
-        print("RenPyBox: external game check failed:", e)
+        print("RenPy: external game check failed:", e)
 
     renpy.bootstrap.bootstrap(renpy_base)
 '''
 if needle not in text:
     raise SystemExit("bootstrap call not found in renpy.py")
 text = text.replace(needle, insert, 1)
+
+save_old = '''        if isinstance(rv, bytes):
+            rv = rv.decode("utf-8")
+
+        print("Saving to", rv)
+        return rv
+'''
+save_new = '''        if isinstance(rv, bytes):
+            rv = rv.decode("utf-8")
+
+        # GameBox: isolate saves and persistent data per Ren'Py game.
+        save_key = os.environ.get("GAMEBOX_RENPY_SAVE_KEY", "")
+        if not save_key:
+            save_key = save_directory or "default"
+            if isinstance(save_key, bytes):
+                save_key = save_key.decode("utf-8", "replace")
+        import re
+        save_key = re.sub(r"[^A-Za-z0-9._-]+", "_", str(save_key)) or "default"
+        rv = os.path.join(rv, "RenPySaves", save_key)
+        try:
+            os.makedirs(rv, exist_ok=True)
+        except Exception:
+            pass
+
+        print("Saving to", rv)
+        return rv
+'''
+if save_old not in text:
+    raise SystemExit("iOS path_to_saves block not found in renpy.py")
+text = text.replace(save_old, save_new, 1)
+
 open(dst, "w", encoding="utf-8").write(text)
 PY
 
