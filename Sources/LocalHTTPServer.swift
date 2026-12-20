@@ -139,6 +139,26 @@ final class LocalHTTPServer {
                      body: fsManifestJSON(), headOnly: method == "HEAD")
                 return
             }
+            if rel == "__gamebox/fslist" || rel == "__gamebox/fsinfo" {
+                let pathParam = URLComponents(string: "http://127.0.0.1" + rawPath)?
+                    .queryItems?.first(where: { $0.name == "path" })?.value ?? ""
+                let body: Data?
+                if rel == "__gamebox/fslist" {
+                    body = fsListJSON(relPath: pathParam)
+                } else {
+                    body = fsInfoJSON(relPath: pathParam)
+                }
+                if let body = body {
+                    send(conn, status: "200 OK",
+                         headers: ["Content-Type": "application/json; charset=utf-8"],
+                         body: body, headOnly: method == "HEAD")
+                } else {
+                    send(conn, status: "404 Not Found",
+                         headers: ["Content-Type": "application/json; charset=utf-8"],
+                         body: Data("null".utf8), headOnly: method == "HEAD")
+                }
+                return
+            }
             if (rel as NSString).lastPathComponent.lowercased() == "modmanager.js" {
                 send(conn, status: "200 OK",
                      headers: ["Content-Type": "application/javascript; charset=utf-8"],
@@ -214,27 +234,61 @@ final class LocalHTTPServer {
 
     /// Flat list of every file under the web root, used by the browser Node fs shim
     /// for existsSync/readdirSync without one synchronous request per path.
+    /// subpathsOfDirectory returns paths relative to the root, avoiding /var vs
+    /// /private/var symlink prefixes that break string-prefix matching on iOS.
     private func fsManifestJSON() -> Data {
         if let cached = fsManifestCache { return cached }
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let rootPath = root.path
         var files: [String] = []
-        if let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) {
-            for case let url as URL in enumerator {
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
-                guard values?.isRegularFile == true else { continue }
-                let path = url.path
-                if path.hasPrefix(rootPath) {
-                    files.append(String(path.dropFirst(rootPath.count)))
+        if let subpaths = try? FileManager.default.subpathsOfDirectory(atPath: rootPath) {
+            for rel in subpaths {
+                let full = (rootPath as NSString).appendingPathComponent(rel)
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue {
+                    files.append(rel)
                 }
             }
         }
         let data = (try? JSONSerialization.data(withJSONObject: files)) ?? Data("[]".utf8)
         fsManifestCache = data
         return data
+    }
+
+    private func confinedURL(relPath: String) -> URL? {
+        var rel = relPath
+        while rel.hasPrefix("/") { rel.removeFirst() }
+        let target = root.appendingPathComponent(rel).standardizedFileURL
+        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard target.path == root.path || target.path.hasPrefix(rootPath) else { return nil }
+        return target
+    }
+
+    /// Directory listing fallback for the browser fs shim. This keeps readdir/exists
+    /// working even before (or without) the flat file manifest being loaded.
+    private func fsListJSON(relPath: String) -> Data? {
+        guard let dir = confinedURL(relPath: relPath) else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return nil }
+        var files: [String] = []
+        var dirs: [String] = []
+        for name in names {
+            var childIsDir: ObjCBool = false
+            let full = dir.appendingPathComponent(name).path
+            if FileManager.default.fileExists(atPath: full, isDirectory: &childIsDir) {
+                if childIsDir.boolValue { dirs.append(name) } else { files.append(name) }
+            }
+        }
+        return try? JSONSerialization.data(withJSONObject: ["files": files, "dirs": dirs])
+    }
+
+    private func fsInfoJSON(relPath: String) -> Data? {
+        guard let target = confinedURL(relPath: relPath) else { return nil }
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir)
+        return try? JSONSerialization.data(withJSONObject: ["exists": exists, "isDir": exists && isDir.boolValue])
     }
 
     private func send(_ conn: NWConnection, status: String, headers: [String: String], body: Data, headOnly: Bool) {

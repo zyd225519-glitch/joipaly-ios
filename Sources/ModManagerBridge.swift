@@ -238,12 +238,71 @@ enum ModManagerBridge {
       .then(function (list) {
         buildFS(list);
         fsState.loaded = true;
+        log('file manifest loaded', list.length, 'files');
       })
       .catch(function (e) {
         stats.errors.push('fsmanifest: ' + String(e));
         fsState.loaded = true;
+        log('file manifest failed; using per-path fallback', String(e));
       });
     return ensureFS.promise;
+  }
+
+  function xhrJSON(url) {
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', url, false);
+      xhr.send(null);
+      if (xhr.status !== 200) return null;
+      return JSON.parse(xhr.responseText);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function relQuery(rel) {
+    return String(rel).split('/').map(function (part) {
+      return encodeURIComponent(part);
+    }).join('/');
+  }
+
+  function rememberInfo(rel, info) {
+    if (!info || !info.exists) return false;
+    if (info.isDir) {
+      ensureDirs(rel);
+      fsState.dirs[rel] = true;
+    } else {
+      addFile(rel);
+    }
+    return true;
+  }
+
+  function syncInfo(rel) {
+    var info = xhrJSON('__gamebox/fsinfo?path=' + relQuery(rel));
+    return rememberInfo(rel, info);
+  }
+
+  function syncListing(rel) {
+    var data = xhrJSON('__gamebox/fslist?path=' + relQuery(rel));
+    if (!data) return false;
+    ensureDirs(rel);
+    fsState.dirs[rel] = true;
+    var kids = childrenOf(rel);
+    var i, name, child;
+    for (i = 0; i < (data.dirs || []).length; i++) {
+      name = data.dirs[i];
+      kids[name] = 'dir';
+      child = rel ? rel + '/' + name : name;
+      fsState.dirs[child] = true;
+      childrenOf(child);
+    }
+    for (i = 0; i < (data.files || []).length; i++) {
+      name = data.files[i];
+      kids[name] = 'file';
+      child = rel ? rel + '/' + name : name;
+      fsState.files[child] = true;
+    }
+    return true;
   }
 
   function relFromNode(p) {
@@ -345,7 +404,8 @@ enum ModManagerBridge {
   function existsSync(p) {
     var rel = relFromNode(p);
     if (rel === null) return false;
-    return !!fsState.files[rel] || !!fsState.dirs[rel];
+    if (fsState.files[rel] || fsState.dirs[rel]) return true;
+    return syncInfo(rel);
   }
 
   function readFileSync(p, options) {
@@ -360,7 +420,6 @@ enum ModManagerBridge {
       }
       return typeof w === 'string' ? w : w;
     }
-    if (!fsState.files[rel]) throw makeError('ENOENT', p);
     return encoding ? xhrText(rel) : xhrBinary(rel);
   }
 
@@ -379,7 +438,10 @@ enum ModManagerBridge {
 
   function readdirSync(p, options) {
     var rel = relFromNode(p);
-    if (rel === null || !fsState.dirs[rel]) throw makeError('ENOENT', p);
+    if (rel === null) throw makeError('ENOENT', p);
+    if (!fsState.dirs[rel] || !fsState.children[rel]) {
+      if (!syncListing(rel)) throw makeError('ENOENT', p);
+    }
     var kids = fsState.children[rel] || {};
     var names = Object.keys(kids).sort();
     if (options && (options === 'buffer' || (options && options.withFileTypes))) {
@@ -417,6 +479,7 @@ enum ModManagerBridge {
   function statSync(p) {
     var rel = relFromNode(p);
     if (rel === null) throw makeError('ENOENT', p);
+    if (!fsState.files[rel] && !fsState.dirs[rel]) syncInfo(rel);
     if (fsState.files[rel]) return statsFor(false, fsState.written[rel]);
     if (fsState.dirs[rel]) return statsFor(true, undefined);
     throw makeError('ENOENT', p);

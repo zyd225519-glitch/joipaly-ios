@@ -157,10 +157,15 @@ struct WebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let controller = WKUserContentController()
+        controller.add(context.coordinator, name: "gblog")
         let script = WKUserScript(source: NWShims.source,
                                   injectionTime: .atDocumentStart,
                                   forMainFrameOnly: false)
         controller.addUserScript(script)
+        let logForwarder = WKUserScript(source: JSLogForwarder.source,
+                                        injectionTime: .atDocumentStart,
+                                        forMainFrameOnly: true)
+        controller.addUserScript(logForwarder)
         config.userContentController = controller
 
         let web = WKWebView(frame: .zero, configuration: config)
@@ -177,7 +182,13 @@ struct WebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard message.name == "gblog" else { return }
+            DebugLog.write("web: \(message.body)")
+        }
+
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             DebugLog.write("nav start")
         }
