@@ -19,6 +19,15 @@ enum AssistKeyCatalog {
         CGPoint(x: 0.83, y: 0.78), CGPoint(x: 0.92, y: 0.78)
     ]
 
+    /// Portrait screens are narrower; spread the keys so they do not overlap.
+    static let portraitPositions: [CGPoint] = [
+        CGPoint(x: 0.18, y: 0.30), CGPoint(x: 0.45, y: 0.30),
+        CGPoint(x: 0.67, y: 0.30), CGPoint(x: 0.89, y: 0.31),
+        CGPoint(x: 0.75, y: 0.52), CGPoint(x: 0.92, y: 0.52),
+        CGPoint(x: 0.75, y: 0.66), CGPoint(x: 0.92, y: 0.66),
+        CGPoint(x: 0.75, y: 0.80), CGPoint(x: 0.92, y: 0.80)
+    ]
+
     static let options: [AssistKeyOption] = {
         var result: [AssistKeyOption] = []
         var seen = Set<Int>()
@@ -90,17 +99,20 @@ struct VirtualGamepadOverlay: View {
             let scale = game.assistKeyScale
             let opacity = game.assistOpacityValue
             let keys = game.assistKeyCodeValues
+            let isPortrait = width < height
+            let positions = isPortrait ? AssistKeyCatalog.portraitPositions : AssistKeyCatalog.defaultPositions
+            let dpadPoint = isPortrait ? CGPoint(x: 0.20, y: 0.64) : CGPoint(x: 0.155, y: 0.62)
 
             ZStack {
                 if game.wantsAssistDPad {
                     JoiDPad(controller: controller, opacity: opacity)
                         .frame(width: 138 * scale, height: 138 * scale)
-                        .position(x: width * 0.155, y: height * 0.62)
+                        .position(x: width * dpadPoint.x, y: height * dpadPoint.y)
                 }
 
                 if game.wantsAssistExtraKeys {
                     ForEach(0..<10, id: \.self) { index in
-                        let point = AssistKeyCatalog.defaultPositions[index]
+                        let point = positions[index]
                         JoiPadKey(label: AssistKeyCatalog.label(for: keys[index]),
                                   code: keys[index],
                                   controller: controller,
@@ -205,22 +217,22 @@ struct JoiDPad: View {
             let fill = Color.black.opacity(max(0.25, min(0.95, opacity)))
             ZStack {
                 dpadCell(size: cell, active: held.contains(arrowCodes.up)) {
-                    Image(systemName: "triangle.up.fill").font(.system(size: arrowFont, weight: .bold))
+                    Image(systemName: "arrowtriangle.up.fill").font(.system(size: arrowFont, weight: .bold))
                 }
                 .position(x: size * 0.5, y: size * 0.19)
 
                 dpadCell(size: cell, active: held.contains(arrowCodes.left)) {
-                    Image(systemName: "triangle.left.fill").font(.system(size: arrowFont, weight: .bold))
+                    Image(systemName: "arrowtriangle.left.fill").font(.system(size: arrowFont, weight: .bold))
                 }
                 .position(x: size * 0.19, y: size * 0.5)
 
                 dpadCell(size: cell, active: held.contains(arrowCodes.right)) {
-                    Image(systemName: "triangle.right.fill").font(.system(size: arrowFont, weight: .bold))
+                    Image(systemName: "arrowtriangle.right.fill").font(.system(size: arrowFont, weight: .bold))
                 }
                 .position(x: size * 0.81, y: size * 0.5)
 
                 dpadCell(size: cell, active: held.contains(arrowCodes.down)) {
-                    Image(systemName: "triangle.down.fill").font(.system(size: arrowFont, weight: .bold))
+                    Image(systemName: "arrowtriangle.down.fill").font(.system(size: arrowFont, weight: .bold))
                 }
                 .position(x: size * 0.5, y: size * 0.81)
 
