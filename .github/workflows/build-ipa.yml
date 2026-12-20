@@ -12,6 +12,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download Ren'Py 8.5.3 SDK and renios
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rpy85
+          curl -fsSL --retry 3 -o /tmp/rpy85/sdk.tar.bz2 https://www.renpy.org/dl/8.5.3/renpy-8.5.3-sdk.tar.bz2
+          curl -fsSL --retry 3 -o /tmp/rpy85/renios.zip https://www.renpy.org/dl/8.5.3/renpy-8.5.3-renios.zip
+          tar -xjf /tmp/rpy85/sdk.tar.bz2 -C /tmp/rpy85
+          unzip -q /tmp/rpy85/renios.zip -d /tmp/rpy85/renios
+
+      - name: Prepare Ren'Py runtime for GameBox
+        run: |
+          set -euo pipefail
+          chmod +x renpy/build_renpy_ios.sh
+          rm -rf renpy_runtime /tmp/rpy85/RenPyApp
+          mkdir -p renpy_runtime/objc
+          bash renpy/build_renpy_ios.sh \
+            /tmp/rpy85/renpy-8.5.3-sdk \
+            /tmp/rpy85/renios/renios \
+            /tmp/rpy85/RenPyApp \
+            /tmp/rpy85/renpy-8.5.3-sdk/the_question/game
+          cp -R /tmp/rpy85/RenPyApp/base renpy_runtime/base
+          cp -R /tmp/rpy85/renios/renios/prototype/prebuilt renpy_runtime/prebuilt
+          cp -R /tmp/rpy85/renios/renios/prototype/Frameworks renpy_runtime/Frameworks
+          cp /tmp/rpy85/renios/renios/prototype/IAPHelper.m renpy_runtime/objc/
+          cp /tmp/rpy85/renios/renios/prototype/Log.m renpy_runtime/objc/
+          cp /tmp/rpy85/renios/renios/prototype/VideoPlayer.m renpy_runtime/objc/
+          du -sh renpy_runtime/*
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

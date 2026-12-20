@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Foundation
 
 struct LibraryView: View {
     @EnvironmentObject var store: GameStore
@@ -10,11 +11,13 @@ struct LibraryView: View {
     @State private var renaming: Game?
     @State private var newName = ""
     @State private var showingLocalFiles = false
+    @State private var showingRenpyAlert = false
+    @State private var hasRenpyGame = false
 
     var body: some View {
         NavigationView {
             Group {
-                if store.games.isEmpty {
+                if store.games.isEmpty && !hasRenpyGame {
                     VStack(spacing: 12) {
                         Image(systemName: "gamecontroller")
                             .font(.system(size: 44))
@@ -31,6 +34,28 @@ struct LibraryView: View {
                     }
                 } else {
                     List {
+                        if hasRenpyGame {
+                            Section {
+                                Button {
+                                    showingRenpyAlert = true
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Ren'Py 游戏")
+                                                .font(.body)
+                                            Text("Documents/renpygame")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.title2)
+                                    }
+                                }
+                            } footer: {
+                                Text("点击后 GameBox 会退出，重新打开即可进入 Ren'Py 模式。")
+                            }
+                        }
                         ForEach(store.games) { game in
                             Button {
                                 playing = game
@@ -126,6 +151,29 @@ struct LibraryView: View {
         } message: {
             Text("给这个游戏起个名字")
         }
+        .onAppear {
+            refreshRenpyState()
+        }
+        .alert("启动 Ren'Py 游戏", isPresented: $showingRenpyAlert) {
+            Button("取消", role: .cancel) {}
+            Button("退出并重启") { enterRenpyMode() }
+        } message: {
+            Text("Ren'Py 游戏需要以 Ren'Py 模式重新打开 GameBox。点击“退出并重启”后应用会退出，请手动重新打开 GameBox。")
+        }
+    }
+
+    private func refreshRenpyState() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        hasRenpyGame = FileManager.default.fileExists(
+            atPath: docs.appendingPathComponent("renpygame/game/script.rpyc").path
+        )
+    }
+
+    private func enterRenpyMode() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? Data("1".utf8).write(to: docs.appendingPathComponent("renpy_mode"), options: .atomic)
+        fflush(stdout)
+        exit(0)
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {

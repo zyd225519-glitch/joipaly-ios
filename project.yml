@@ -13,16 +13,37 @@ targets:
     type: application
     platform: iOS
     sources:
-      - Sources
+      - path: Sources
+      - path: renpy_runtime/objc
+        includes:
+          - IAPHelper.m
+          - Log.m
+          - VideoPlayer.m
+      - path: renpy_runtime/base
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: ZIPFoundation
+      - framework: renpy_runtime/Frameworks/MetalANGLE.xcframework
+        embed: true
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreServices.framework
+      - sdk: GameController.framework
+      - sdk: AudioToolbox.framework
+      - sdk: QuartzCore.framework
+      - sdk: ImageIO.framework
+      - sdk: CoreMotion.framework
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: GameBox
-        CFBundleShortVersionString: "0.1.5"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "7"
         UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -41,8 +62,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gb.gamebox
         PRODUCT_NAME: GameBox
-        MARKETING_VERSION: "0.1.5"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
@@ -50,3 +71,36 @@ targets:
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
         ENABLE_BITCODE: NO
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(SRCROOT)/renpy_runtime/prebuilt/release"
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(SRCROOT)/renpy_runtime/prebuilt/debug"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lrenpython"
+          - "-lrenpy"
+          - "-lpython3.12"
+          - "-lassimp"
+          - "-lavformat"
+          - "-lavcodec"
+          - "-lswscale"
+          - "-lswresample"
+          - "-lavutil"
+          - "-lSDL2_image"
+          - "-lSDL2"
+          - "-lavif"
+          - "-laom"
+          - "-lyuv"
+          - "-lturbojpeg"
+          - "-lpng16"
+          - "-lwebp"
+          - "-lharfbuzz"
+          - "-lbrotlidec"
+          - "-lbrotlicommon"
+          - "-lfribidi"
+          - "-lfreetype"
+          - "-lffi"
+          - "-lssl"
+          - "-lcrypto"
+          - "-llzma"
+          - "-lbz2"
+          - "-lz"
+          - "-lstdc++"

@@ -19,3 +19,5 @@ xcuserdata/
 # 游戏包不上传
 *.zip
 *.apk
+
+renpy_runtime/

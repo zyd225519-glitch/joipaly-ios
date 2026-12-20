@@ -19,6 +19,7 @@ struct Game: Identifiable, Codable, Hashable {
         case "rpgmv": return "RPG Maker MV"
         case "rpgmz": return "RPG Maker MZ"
         case "tyrano": return "TyranoBuilder"
+        case "renpy": return "Ren'Py"
         default: return "HTML5"
         }
     }
