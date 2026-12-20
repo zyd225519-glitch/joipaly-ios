@@ -6,6 +6,7 @@ import WebKit
 /// 本地服务让页面处于 http 源：XHR/fetch、wasm、localStorage/IndexedDB 都正常工作。
 struct PlayerView: View {
     let game: Game
+    @ObservedObject var store: GameStore
 
     @Environment(\.dismiss) private var dismiss
     @State private var server: LocalHTTPServer?
@@ -13,34 +14,66 @@ struct PlayerView: View {
     @State private var errorText: String?
     @State private var rotated = false
     @StateObject private var webController = WebController()
-    @State private var assistPanel: AssistPanel = .none
+    @State private var showGameMenu = false
+    @State private var showAssistSettings = false
+    @State private var showFullKeyboard = false
+
+    private var currentGame: Game {
+        store.games.first(where: { $0.id == game.id }) ?? game
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-
-            if let url {
-                WebView(url: url, controller: webController)
-                    .ignoresSafeArea()
-            } else if let errorText {
-                VStack(spacing: 12) {
-                    Text("无法启动游戏").font(.headline)
-                    Text(errorText)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在启动…").foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            gameContent
+            topBar
+        }
+        .statusBar(hidden: true)
+        .overlay { gamepadOverlay }
+        .overlay(alignment: .bottom) { keyboardOverlay }
+        .overlay(alignment: .top) { gameMenuOverlay }
+        .overlay { settingsOverlay }
+        .onChange(of: showGameMenu) { _ in webController.releaseAll() }
+        .onChange(of: showFullKeyboard) { _ in webController.releaseAll() }
+        .onChange(of: showAssistSettings) { _ in webController.releaseAll() }
+        .onAppear { startServer() }
+        .onDisappear {
+            webController.releaseAll()
+            server?.stop()
+            server = nil
+            if rotated {
+                restorePortrait()
             }
+        }
+    }
 
-            VStack {
+    @ViewBuilder
+    private var gameContent: some View {
+        if let url {
+            WebView(url: url, controller: webController)
+                .ignoresSafeArea()
+        } else if let errorText {
+            VStack(spacing: 12) {
+                Text("无法启动游戏").font(.headline)
+                Text(errorText)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在启动…").foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var topBar: some View {
+        VStack {
+            ZStack {
                 HStack {
                     Button {
                         dismiss()
@@ -52,52 +85,116 @@ struct PlayerView: View {
                             .padding(10)
                     }
                     Spacer()
-                    if game.engine != "html5" {
-                        Button {
-                            rotateToLandscape()
-                        } label: {
-                            Image(systemName: "rotate.right.circle.fill")
-                                .font(.system(size: 28))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(.white, .black.opacity(0.55))
-                                .padding(10)
+                    if url != nil {
+                        HStack(spacing: 0) {
+                            Button {
+                                showFullKeyboard.toggle()
+                                showGameMenu = false
+                                showAssistSettings = false
+                            } label: {
+                                topBarIcon("keyboard", active: showFullKeyboard)
+                            }
+                            Button {
+                                showAssistSettings = true
+                                showGameMenu = false
+                                showFullKeyboard = false
+                            } label: {
+                                topBarIcon("gearshape.fill")
+                            }
                         }
                     }
                 }
-                Spacer()
+
+                if url != nil {
+                    Button {
+                        showGameMenu.toggle()
+                    } label: {
+                        Image(systemName: showGameMenu ? "chevron.up.circle.fill" : "chevron.down.circle.fill")
+                            .font(.system(size: 26))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.white, .black.opacity(0.55))
+                            .padding(8)
+                    }
+                }
             }
+            Spacer()
         }
-        .statusBar(hidden: true)
-        .overlay(alignment: .bottomLeading) {
-            if url != nil && (game.showsAssistKeyboard || game.showsAssistWheel) {
-                AssistDock(active: $assistPanel,
-                           controller: webController,
-                           showsKeyboard: game.showsAssistKeyboard,
-                           showsWheel: game.showsAssistWheel)
-                    .padding(.leading, 14)
-                    .padding(.bottom, 16)
+    }
+
+    private func topBarIcon(_ name: String, active: Bool = false) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 26))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(active ? Color.accentColor : Color.white, Color.black.opacity(0.55))
+            .padding(8)
+    }
+
+    @ViewBuilder
+    private var gamepadOverlay: some View {
+        if url != nil,
+           currentGame.showsAssistGamepad,
+           !showAssistSettings,
+           !showGameMenu,
+           !showFullKeyboard {
+            VirtualGamepadOverlay(controller: webController, game: currentGame)
+        }
+    }
+
+    @ViewBuilder
+    private var keyboardOverlay: some View {
+        if showFullKeyboard {
+            FullKeyboardPanel(controller: webController) {
+                showFullKeyboard = false
             }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
         }
-        .overlay(alignment: .bottom) {
-            if assistPanel == .keyboard && game.showsAssistKeyboard {
-                KeyboardPanel(controller: webController) { assistPanel = .none }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 76)
-            } else if assistPanel == .wheel && game.showsAssistWheel {
-                WheelPanel(controller: webController) { assistPanel = .none }
-                    .padding(.bottom, 76)
-            }
+    }
+
+    @ViewBuilder
+    private var gameMenuOverlay: some View {
+        if showGameMenu {
+            AssistGameMenu(
+                gamepadVisible: currentGame.showsAssistGamepad,
+                onResume: { showGameMenu = false },
+                onFullKeyboard: {
+                    showGameMenu = false
+                    showFullKeyboard.toggle()
+                },
+                onSettings: {
+                    showGameMenu = false
+                    showFullKeyboard = false
+                    showAssistSettings = true
+                },
+                onToggleGamepad: {
+                    let next = !currentGame.showsAssistGamepad
+                    store.update(game) { $0.assistGamepad = next }
+                    showGameMenu = false
+                },
+                onRotate: {
+                    showGameMenu = false
+                    rotateToLandscape()
+                },
+                onExit: { dismiss() }
+            )
+            .padding(.top, 58)
         }
-        .onChange(of: assistPanel) { _ in
-            webController.releaseAll()
-        }
-        .onAppear { startServer() }
-        .onDisappear {
-            webController.releaseAll()
-            server?.stop()
-            server = nil
-            if rotated {
-                restorePortrait()
+    }
+
+    @ViewBuilder
+    private var settingsOverlay: some View {
+        if showAssistSettings {
+            GeometryReader { geometry in
+                ZStack {
+                    Color.black.opacity(0.45)
+                        .ignoresSafeArea()
+                        .onTapGesture { showAssistSettings = false }
+                    AssistSettingsView(store: store, game: game) {
+                        showAssistSettings = false
+                    }
+                    .frame(width: max(280, min(560, geometry.size.width - 32)),
+                           height: max(240, min(390, geometry.size.height - 32)))
+                }
             }
         }
     }

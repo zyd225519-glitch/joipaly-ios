@@ -246,6 +246,12 @@ final class GameStore: ObservableObject {
         save()
     }
 
+    func update(_ game: Game, _ transform: (inout Game) -> Void) {
+        guard let i = games.firstIndex(where: { $0.id == game.id }) else { return }
+        transform(&games[i])
+        save()
+    }
+
     func setModCompat(_ game: Game, enabled: Bool) {
         guard let i = games.firstIndex(where: { $0.id == game.id }) else { return }
         games[i].modCompat = enabled

@@ -64,15 +64,9 @@ struct LibraryView: View {
                                               systemImage: "puzzlepiece.extension")
                                     }
                                     Button {
-                                        store.setAssistKeyboard(game, enabled: !game.showsAssistKeyboard)
+                                        store.update(game) { $0.assistGamepad = !game.showsAssistGamepad }
                                     } label: {
-                                        Label(game.showsAssistKeyboard ? "关闭辅助键盘" : "开启辅助键盘",
-                                              systemImage: "keyboard")
-                                    }
-                                    Button {
-                                        store.setAssistWheel(game, enabled: !game.showsAssistWheel)
-                                    } label: {
-                                        Label(game.showsAssistWheel ? "关闭游戏轮盘" : "开启游戏轮盘",
+                                        Label(game.showsAssistGamepad ? "隐藏虚拟手柄" : "显示虚拟手柄",
                                               systemImage: "gamecontroller")
                                     }
                                 }
@@ -141,7 +135,7 @@ struct LibraryView: View {
             Text(importError ?? "")
         }
         .fullScreenCover(item: $playing) { game in
-            PlayerView(game: game)
+            PlayerView(game: game, store: store)
         }
         .alert("重命名", isPresented: .init(get: { renaming != nil },
                                             set: { if !$0 { renaming = nil } })) {

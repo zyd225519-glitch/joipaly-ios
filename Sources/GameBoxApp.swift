@@ -34,7 +34,7 @@ final class GBAppDelegate: UIResponder, UIApplicationDelegate {
                     let game = try await store.importArchiveAsync(from: url, displayName: fileName)
                     NSLog("GB_TEST_IMPORT_OK %@ %@ %@", game.name, game.engine, game.directory.path)
                     if playAfterImport, let root = self.window?.rootViewController {
-                        let player = UIHostingController(rootView: PlayerView(game: game))
+                        let player = UIHostingController(rootView: PlayerView(game: game, store: store))
                         player.modalPresentationStyle = .fullScreen
                         root.present(player, animated: false)
                         NSLog("GB_TEST_PLAY %@", game.name)

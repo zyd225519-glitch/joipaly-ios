@@ -1,107 +1,172 @@
 import SwiftUI
 
-enum AssistPanel: Equatable {
-    case none
-    case keyboard
-    case wheel
-}
-
-struct AssistKeySpec: Identifiable {
-    let label: String
+struct AssistKeyOption: Identifiable {
     let code: Int
-    let minWidth: CGFloat
+    let label: String
     var id: Int { code }
+}
 
-    init(_ label: String, _ code: Int, minWidth: CGFloat = 40) {
-        self.label = label
-        self.code = code
-        self.minWidth = minWidth
+enum AssistKeyCatalog {
+    static let defaultKeys: [Int] = [13, 113, 119, 27, 90, 88, 17, 16, 81, 82]
+
+    /// Default positions mirror the JoiPlay-style reference layout: two pill keys
+    /// on each upper side, circular keys in two columns on the right, D-pad left.
+    static let defaultPositions: [CGPoint] = [
+        CGPoint(x: 0.075, y: 0.36), CGPoint(x: 0.165, y: 0.36),
+        CGPoint(x: 0.825, y: 0.35), CGPoint(x: 0.915, y: 0.36),
+        CGPoint(x: 0.83, y: 0.52), CGPoint(x: 0.92, y: 0.52),
+        CGPoint(x: 0.82, y: 0.65), CGPoint(x: 0.92, y: 0.65),
+        CGPoint(x: 0.83, y: 0.78), CGPoint(x: 0.92, y: 0.78)
+    ]
+
+    static let options: [AssistKeyOption] = {
+        var result: [AssistKeyOption] = []
+        var seen = Set<Int>()
+
+        func add(_ code: Int, _ label: String) {
+            if seen.insert(code).inserted {
+                result.append(AssistKeyOption(code: code, label: label))
+            }
+        }
+
+        add(13, "ENTER")
+        add(27, "ESCAPE")
+        add(16, "SHIFT_LEFT")
+        add(17, "CTRL_LEFT")
+        add(18, "ALT_LEFT")
+        add(32, "SPACE")
+        add(9, "TAB")
+        add(8, "BACKSPACE")
+        add(20, "CAPS_LOCK")
+        for f in 1...12 {
+            add(111 + f, "F\(f)")
+        }
+        add(37, "ARROW_LEFT")
+        add(38, "ARROW_UP")
+        add(39, "ARROW_RIGHT")
+        add(40, "ARROW_DOWN")
+        add(33, "PAGE_UP")
+        add(34, "PAGE_DOWN")
+        add(36, "HOME")
+        add(35, "END")
+        add(45, "INSERT")
+        add(46, "DELETE")
+        for c in 65...90 {
+            add(c, String(UnicodeScalar(UInt8(c))))
+        }
+        for d in 48...57 {
+            add(d, String(UnicodeScalar(UInt8(d))))
+        }
+        add(187, "=")
+        add(189, "-")
+        add(219, "[")
+        add(221, "]")
+        add(220, "\\")
+        add(59, ";")
+        add(222, "'")
+        add(188, ",")
+        add(190, ".")
+        add(191, "/")
+        add(192, "`")
+        return result
+    }()
+
+    static func label(for code: Int) -> String {
+        options.first(where: { $0.code == code })?.label ?? String(code)
     }
 }
 
-/// Small floating dock. Only its two buttons capture touches.
-struct AssistDock: View {
-    @Binding var active: AssistPanel
+/// The JoiPlay-style virtual gamepad overlay: no permanent bottom dock, no popup
+/// panels. The D-pad sits bottom-left, the extra keyboard keys sit around the
+/// upper edges and right side, all semi-transparent over the game.
+struct VirtualGamepadOverlay: View {
     let controller: WebController
-    var showsKeyboard: Bool = true
-    var showsWheel: Bool = true
+    let game: Game
 
     var body: some View {
-        HStack(spacing: 10) {
-            if showsKeyboard {
-                AssistDockButton(systemImage: "keyboard",
-                                 active: active == .keyboard,
-                                 label: "辅助键盘") {
-                    active = active == .keyboard ? .none : .keyboard
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = geometry.size.height
+            let scale = game.assistKeyScale
+            let opacity = game.assistOpacityValue
+            let keys = game.assistKeyCodeValues
+
+            ZStack {
+                if game.wantsAssistDPad {
+                    JoiDPad(controller: controller, opacity: opacity)
+                        .frame(width: 138 * scale, height: 138 * scale)
+                        .position(x: width * 0.155, y: height * 0.62)
+                }
+
+                if game.wantsAssistExtraKeys {
+                    ForEach(0..<10, id: \.self) { index in
+                        let point = AssistKeyCatalog.defaultPositions[index]
+                        JoiPadKey(label: AssistKeyCatalog.label(for: keys[index]),
+                                  code: keys[index],
+                                  controller: controller,
+                                  circular: index >= 4,
+                                  opacity: opacity,
+                                  scale: scale)
+                            .position(x: width * point.x, y: height * point.y)
+                    }
                 }
             }
-            if showsWheel {
-                AssistDockButton(systemImage: "gamecontroller.fill",
-                                 active: active == .wheel,
-                                 label: "游戏轮盘") {
-                    active = active == .wheel ? .none : .wheel
-                }
-            }
+            .frame(width: width, height: height)
         }
     }
 }
 
-private struct AssistDockButton: View {
-    let systemImage: String
-    let active: Bool
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(width: 46, height: 46)
-                .background(
-                    Circle().fill(active ? Color.accentColor.opacity(0.92) : Color.black.opacity(0.55))
-                )
-                .overlay(
-                    Circle().stroke(Color.white.opacity(active ? 0.45 : 0.22), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-}
-
-/// Holdable key button: sends keydown on touch-down and keyup on touch-up.
-struct AssistKeyButton: View {
+/// A single semi-transparent gamepad key (pill or circle), held for key repeat-free
+/// movement/menu use: keydown while pressed, keyup on release.
+struct JoiPadKey: View {
     let label: String
     let code: Int
     let controller: WebController
-    var minWidth: CGFloat = 40
-    var height: CGFloat = 30
-    var fontSize: CGFloat = 13
+    let circular: Bool
+    let opacity: Double
+    let scale: CGFloat
 
     @State private var pressed = false
 
     var body: some View {
+        let diameter = 49 * scale
+        let pillWidth = 64 * scale
+        let pillHeight = 30 * scale
+        let fontSize: CGFloat = label.count > 5 ? 8.5 : (label.count > 3 ? 9.5 : 13)
+        let fill = pressed
+            ? Color.white.opacity(0.30)
+            : Color.black.opacity(max(0.25, min(0.95, opacity)))
+
         Text(label)
             .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-            .foregroundColor(.white)
-            .padding(.horizontal, 9)
-            .frame(minWidth: minWidth, minHeight: height)
+            .foregroundColor(.white.opacity(0.95))
+            .lineLimit(1)
+            .minimumScaleFactor(0.55)
+            .frame(width: circular ? diameter : pillWidth,
+                   height: circular ? diameter : pillHeight)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.white.opacity(pressed ? 0.34 : 0.13))
+                Group {
+                    if circular {
+                        Circle().fill(fill)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6 * scale).fill(fill)
+                    }
+                }
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
+                Group {
+                    if circular {
+                        Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6 * scale).stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+                    }
+                }
             )
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { _ in
                         pressed = true
-                        // JS dedupes repeated keydown; calling on every move means a
-                        // stuck visual state after an interrupted touch still recovers.
                         controller.keyDown(code)
                     }
                     .onEnded { _ in
@@ -115,187 +180,88 @@ struct AssistKeyButton: View {
                     controller.keyUp(code)
                 }
             }
+            .accessibilityLabel(label)
     }
 }
 
-struct KeyboardPanel: View {
+/// Cross-shaped D-pad. A single dragging thumb can hold diagonal directions.
+struct JoiDPad: View {
     let controller: WebController
-    let onClose: () -> Void
-
-    private static let rows: [[AssistKeySpec]] = [
-        [
-            AssistKeySpec("Esc", 27, minWidth: 42),
-            AssistKeySpec("Tab", 9, minWidth: 42),
-            AssistKeySpec("Shift", 16, minWidth: 48),
-            AssistKeySpec("Ctrl", 17, minWidth: 44),
-            AssistKeySpec("Alt", 18, minWidth: 38),
-            AssistKeySpec("空格", 32, minWidth: 50),
-            AssistKeySpec("回车", 13, minWidth: 48),
-            AssistKeySpec("⌫", 8, minWidth: 38)
-        ],
-        [
-            AssistKeySpec("F1", 112), AssistKeySpec("F2", 113), AssistKeySpec("F3", 114),
-            AssistKeySpec("F4", 115), AssistKeySpec("F5", 116), AssistKeySpec("F6", 117),
-            AssistKeySpec("F7", 118), AssistKeySpec("F8", 119)
-        ],
-        [
-            AssistKeySpec("F9", 120), AssistKeySpec("F10", 121), AssistKeySpec("F11", 122),
-            AssistKeySpec("F12", 123), AssistKeySpec("PgUp", 33, minWidth: 46),
-            AssistKeySpec("PgDn", 34, minWidth: 46), AssistKeySpec("Home", 36, minWidth: 46),
-            AssistKeySpec("End", 35, minWidth: 42)
-        ],
-        [
-            AssistKeySpec("←", 37), AssistKeySpec("↑", 38), AssistKeySpec("↓", 40),
-            AssistKeySpec("→", 39), AssistKeySpec("Z", 90, minWidth: 34),
-            AssistKeySpec("X", 88, minWidth: 34), AssistKeySpec("Q", 81, minWidth: 34),
-            AssistKeySpec("W", 87, minWidth: 34)
-        ]
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("辅助键盘")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.85))
-                Spacer(minLength: 8)
-                Button("收起", action: onClose)
-                    .font(.caption)
-                    .foregroundColor(.white)
-                    .buttonStyle(.plain)
-            }
-
-            ForEach(Self.rows.indices, id: \.self) { rowIndex in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Self.rows[rowIndex]) { key in
-                            AssistKeyButton(label: key.label,
-                                            code: key.code,
-                                            controller: controller,
-                                            minWidth: key.minWidth)
-                        }
-                    }
-                    .padding(.vertical, 1)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.78))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-        )
-    }
-}
-
-struct WheelPanel: View {
-    let controller: WebController
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text("游戏轮盘")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.85))
-                Spacer(minLength: 8)
-                Button("收起", action: onClose)
-                    .font(.caption)
-                    .foregroundColor(.white)
-                    .buttonStyle(.plain)
-            }
-
-            GameWheelPad(controller: controller)
-                .frame(width: 150, height: 150)
-
-            HStack(spacing: 6) {
-                AssistKeyButton(label: "Esc", code: 27, controller: controller, minWidth: 40, height: 28, fontSize: 12)
-                AssistKeyButton(label: "Shift", code: 16, controller: controller, minWidth: 44, height: 28, fontSize: 12)
-                AssistKeyButton(label: "Tab", code: 9, controller: controller, minWidth: 40, height: 28, fontSize: 12)
-                AssistKeyButton(label: "回车", code: 13, controller: controller, minWidth: 42, height: 28, fontSize: 12)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(width: 222)
-        .background(
-            RoundedRectangle(cornerRadius: 20).fill(Color.black.opacity(0.78))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-        )
-    }
-}
-
-private struct GameWheelPad: View {
-    let controller: WebController
+    let opacity: Double
 
     @State private var held: Set<Int> = []
     @State private var gestureActive = false
     @State private var startedInCenter = false
     @State private var centerCandidate = false
 
-    private let centerRadius: CGFloat = 25
+    private let arrowCodes = (up: 38, down: 40, left: 37, right: 39)
+    private let okCode = 13
 
     var body: some View {
         GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let cell = size * 0.30
+            let arrowFont = max(11, size * 0.105)
+            let fill = Color.black.opacity(max(0.25, min(0.95, opacity)))
             ZStack {
-                Circle().fill(Color.black.opacity(0.42))
-                Circle().stroke(Color.white.opacity(0.28), lineWidth: 1)
-                Circle()
-                    .stroke(Color.white.opacity(0.08), lineWidth: 18)
-                    .padding(20)
-
-                VStack {
-                    Image(systemName: "arrowtriangle.up.fill")
-                    Spacer()
-                    Image(systemName: "arrowtriangle.down.fill")
+                dpadCell(size: cell, active: held.contains(arrowCodes.up)) {
+                    Image(systemName: "triangle.up.fill").font(.system(size: arrowFont, weight: .bold))
                 }
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(.white.opacity(0.68))
-                .padding(.vertical, 9)
+                .position(x: size * 0.5, y: size * 0.19)
 
-                HStack {
-                    Image(systemName: "arrowtriangle.left.fill")
-                    Spacer()
-                    Image(systemName: "arrowtriangle.right.fill")
+                dpadCell(size: cell, active: held.contains(arrowCodes.left)) {
+                    Image(systemName: "triangle.left.fill").font(.system(size: arrowFont, weight: .bold))
                 }
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(.white.opacity(0.68))
-                .padding(.horizontal, 9)
+                .position(x: size * 0.19, y: size * 0.5)
+
+                dpadCell(size: cell, active: held.contains(arrowCodes.right)) {
+                    Image(systemName: "triangle.right.fill").font(.system(size: arrowFont, weight: .bold))
+                }
+                .position(x: size * 0.81, y: size * 0.5)
+
+                dpadCell(size: cell, active: held.contains(arrowCodes.down)) {
+                    Image(systemName: "triangle.down.fill").font(.system(size: arrowFont, weight: .bold))
+                }
+                .position(x: size * 0.5, y: size * 0.81)
 
                 Circle()
-                    .fill(Color.white.opacity(centerCandidate ? 0.36 : 0.16))
-                    .frame(width: 46, height: 46)
-                    .overlay(
-                        Text("OK")
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .foregroundColor(.white)
-                    )
+                    .fill(centerCandidate ? Color.white.opacity(0.34) : fill)
+                    .frame(width: size * 0.20, height: size * 0.20)
+                    .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+                    .overlay(Circle().fill(Color.white.opacity(0.35)).frame(width: size * 0.045, height: size * 0.045))
+                    .position(x: size * 0.5, y: size * 0.5)
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .contentShape(Circle())
+            .frame(width: size, height: size)
+            .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
-                        update(location: value.location, size: geometry.size)
+                        update(location: value.location, size: size)
                     }
                     .onEnded { _ in finish() }
             )
         }
-        .frame(width: 150, height: 150)
         .onDisappear { releaseHeld() }
-        .accessibilityLabel("游戏轮盘，拖动选择方向，中心确认")
+        .accessibilityLabel("方向键，中心为确认")
     }
 
-    private func update(location: CGPoint, size: CGSize) {
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let dx = location.x - center.x
-        let dy = location.y - center.y
+    private func dpadCell<Content: View>(size: CGFloat, active: Bool, @ViewBuilder content: () -> Content) -> some View {
+        let fill = active
+            ? Color.white.opacity(0.30)
+            : Color.black.opacity(max(0.25, min(0.95, opacity)))
+        return content()
+            .foregroundColor(.white.opacity(0.90))
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: size * 0.18).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.18).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+    }
+
+    private func update(location: CGPoint, size: CGFloat) {
+        let center = size / 2
+        let dx = location.x - center
+        let dy = location.y - center
         let distance = sqrt(dx * dx + dy * dy)
+        let centerRadius = size * 0.16
 
         if !gestureActive {
             gestureActive = true
@@ -317,18 +283,19 @@ private struct GameWheelPad: View {
         var desired = Set<Int>()
         let ax = abs(dx)
         let ay = abs(dy)
-        if ax > ay * 0.45 {
-            desired.insert(dx < 0 ? 37 : 39)
+        let threshold = size * 0.10
+        if ax > threshold && ax > ay * 0.45 {
+            desired.insert(dx < 0 ? arrowCodes.left : arrowCodes.right)
         }
-        if ay > ax * 0.45 {
-            desired.insert(dy < 0 ? 38 : 40)
+        if ay > threshold && ay > ax * 0.45 {
+            desired.insert(dy < 0 ? arrowCodes.up : arrowCodes.down)
         }
         setHeld(desired)
     }
 
     private func finish() {
         if centerCandidate && held.isEmpty {
-            controller.tap(13)
+            controller.tap(okCode)
         }
         releaseHeld()
         gestureActive = false
@@ -352,5 +319,57 @@ private struct GameWheelPad: View {
             controller.keyUp(code)
         }
         held.removeAll()
+    }
+}
+
+/// JoiPlay-style in-game menu opened by the small top-edge chevron.
+struct AssistGameMenu: View {
+    let gamepadVisible: Bool
+    let onResume: () -> Void
+    let onFullKeyboard: () -> Void
+    let onSettings: () -> Void
+    let onToggleGamepad: () -> Void
+    let onRotate: () -> Void
+    let onExit: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row("返回游戏", "arrow.uturn.backward", action: onResume)
+            divider
+            row("全键盘", "keyboard", action: onFullKeyboard)
+            divider
+            row("虚拟手柄设置", "gearshape", action: onSettings)
+            divider
+            row(gamepadVisible ? "隐藏虚拟手柄" : "显示虚拟手柄", "gamecontroller", action: onToggleGamepad)
+            divider
+            row("旋转屏幕", "rotate.right", action: onRotate)
+            divider
+            row("退出游戏", "xmark.square", tint: .red, action: onExit)
+        }
+        .frame(width: 224)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.86)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.16), lineWidth: 0.6))
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color.white.opacity(0.10)).frame(height: 0.5)
+    }
+
+    private func row(_ title: String, _ systemImage: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 22)
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                Spacer()
+            }
+            .foregroundColor(tint)
+            .padding(.horizontal, 14)
+            .frame(height: 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

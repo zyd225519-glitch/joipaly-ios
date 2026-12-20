@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// 一个已导入的游戏。
 struct Game: Identifiable, Codable, Hashable {
@@ -18,6 +19,12 @@ struct Game: Identifiable, Codable, Hashable {
     /// 每个游戏独立的辅助浮层开关；nil 表示默认开启。
     var assistKeyboard: Bool? = nil
     var assistWheel: Bool? = nil
+    var assistGamepad: Bool? = nil
+    var assistDPad: Bool? = nil
+    var assistKeysEnabled: Bool? = nil
+    var assistOpacity: Double? = nil
+    var assistScale: Double? = nil
+    var assistKeyCodes: [Int]? = nil
 
     var engineLabel: String {
         switch engine {
@@ -65,6 +72,32 @@ struct Game: Identifiable, Codable, Hashable {
     var showsAssistWheel: Bool {
         if engine == "renpy" { return false }
         return assistWheel ?? true
+    }
+
+    /// 虚拟手柄总开关；兼容 0.2.6 的两个旧开关。
+    var showsAssistGamepad: Bool {
+        if engine == "renpy" { return false }
+        if let value = assistGamepad { return value }
+        if assistKeyboard == false && assistWheel == false { return false }
+        return true
+    }
+
+    var wantsAssistDPad: Bool { assistDPad ?? true }
+    var wantsAssistExtraKeys: Bool { assistKeysEnabled ?? true }
+
+    var assistOpacityValue: Double {
+        min(0.95, max(0.25, assistOpacity ?? 0.55))
+    }
+
+    var assistKeyScale: CGFloat {
+        CGFloat(min(1.25, max(0.75, assistScale ?? 1.0)))
+    }
+
+    var assistKeyCodeValues: [Int] {
+        if let keys = assistKeyCodes, keys.count == 10 {
+            return keys
+        }
+        return AssistKeyCatalog.defaultKeys
     }
 
     /// 固定端口（21000-38999），同一游戏的 localStorage/IndexedDB 才能跨启动保留。

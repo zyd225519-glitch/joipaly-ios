@@ -68,15 +68,18 @@ ModManager.loadMods(mods)
 - 原 ModManager 的 Mod 管理 UI 不提供；要关 Mod 可在长按菜单关闭 Mod 兼容模式（会走回原版 ModManager，通常仍卡启动）
 - 特殊 ModManager 版本、非 `js/modManager.js` 路径需要在检测/桥接里加适配
 
-## 辅助键盘 / 游戏轮盘（v0.2.5）
+## 虚拟手柄 / 全键盘（v0.2.7，JoiPlay 风格）
 
-所有 HTML5 / RPG Maker MV / MZ / Tyrano 游戏的播放器左下角有两个悬浮按钮：
+所有 HTML5 / RPG Maker MV / MZ / Tyrano 游戏的画面上直接覆盖半透明虚拟手柄（不再使用底部悬浮球和弹出面板）：
 
-- **辅助键盘**：屏幕键盘面板，包含 Esc、Tab、Shift、Ctrl、Alt、空格、回车、退格、F1–F12、PgUp、PgDn、Home、End、方向键、Z/X/Q/W；按住可持续生效
-- **游戏轮盘**：拖动圆盘选择八方向（合成方向键），中心 OK 相当于回车；下方有 Esc / Shift / Tab / 回车 快捷按钮
-- 按钮通过 `WKUserScript` 注入的 `window.__gbKeyDown/__gbKeyUp/__gbTap` 向页面派发合成 `keydown`/`keyup`，同时带 `key`、`code`、`keyCode`、`which` 和修饰键状态
-- 页面失焦、切换面板或退出播放器时会释放所有按住的键，避免卡键
-- 每个游戏可单独开关：游戏库长按游戏 → **关闭/开启辅助键盘**、**关闭/开启游戏轮盘**；两个都关时播放器无悬浮按钮
+- **左侧**：十字方向键（可滑动斜向，中心为确认）
+- **右侧**：Z / X / CTRL_LEFT / SHIFT_LEFT / Q / R 圆形键
+- **上方两侧**：ENTER / F2 / F8 / ESCAPE 长方形键
+- 外观与布局按 JoiPlay 参考图复刻，半透明叠在游戏上；顶部中间小箭头打开游戏内菜单（返回游戏、全键盘、虚拟手柄设置、显示/隐藏虚拟手柄、旋转屏幕、退出游戏）
+- 右上角齿轮打开**本游戏**的虚拟手柄设置：启用/关闭虚拟手柄、方向键/辅助按键开关、透明度、按键大小、10 个按键的键位映射、恢复默认
+- 顶部键盘图标或菜单“全键盘”：完整 QWERTY、数字、符号、F1–F12、方向/PgUp/PgDn/Home/End 等按键；Shift 可输入大写/符号；页面聚焦输入框时会插入文本
+- 设置按游戏保存在 `games.json`；游戏库长按游戏也可快速隐藏/显示虚拟手柄
+- 按键通过合成 `keydown`/`keyup` 派发，带 `key`、`code`、`keyCode`、`which` 和 Shift/Ctrl/Alt 状态；页面失焦或退出游戏会释放所有按键
 - 该浮层仅用于 HTML5 系播放器；Ren'Py 原生模式暂未加入
 
 ## 使用
