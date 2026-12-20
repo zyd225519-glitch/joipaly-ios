@@ -18,6 +18,7 @@ enum ImportError: LocalizedError {
 
 final class GameStore: ObservableObject {
     @Published private(set) var games: [Game] = []
+    @Published var isImporting = false
 
     private let root: URL
     private let indexURL: URL
@@ -44,42 +45,48 @@ final class GameStore: ObservableObject {
         }
     }
 
-    // MARK: - 导入
+    // MARK: - 导入（解压在后台线程，避免大包卡死 UI）
 
-    /// 从 zip / apk 导入游戏。
-    func importArchive(from url: URL, displayName: String) throws -> Game {
+    func importArchiveAsync(from url: URL, displayName: String) async throws -> Game {
+        isImporting = true
+        defer { isImporting = false }
+
         let id = UUID()
         let dest = root.appendingPathComponent(id.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
-
-        let archive: Archive
-        do {
-            archive = try Archive(url: url, accessMode: .read)
-        } catch {
-            try? FileManager.default.removeItem(at: dest)
-            throw ImportError.notAZip(url.lastPathComponent)
-        }
-
-        do {
-            try unzip(archive, to: dest)
-        } catch {
-            try? FileManager.default.removeItem(at: dest)
-            throw ImportError.unzipFailed(error.localizedDescription)
-        }
-
-        guard let entry = detectEntry(in: dest), let engine = detectEngine(directory: dest, entry: entry) else {
-            try? FileManager.default.removeItem(at: dest)
-            throw ImportError.noIndexHTML
-        }
-
         var name = displayName
             .replacingOccurrences(of: ".zip", with: "")
             .replacingOccurrences(of: ".apk", with: "")
         if name.isEmpty { name = "Game" }
 
+        let result: (entry: String, engine: String) = try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+            let archive: Archive
+            do {
+                archive = try Archive(url: url, accessMode: .read)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                throw ImportError.notAZip(url.lastPathComponent)
+            }
+
+            do {
+                try GameStore.unzip(archive, to: dest)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                throw ImportError.unzipFailed(error.localizedDescription)
+            }
+
+            guard let entry = GameStore.detectEntry(in: dest),
+                  let engine = GameStore.detectEngine(directory: dest, entry: entry) else {
+                try? FileManager.default.removeItem(at: dest)
+                throw ImportError.noIndexHTML
+            }
+            return (entry, engine)
+        }.value
+
         let port = allocatePort(seed: id)
-        let game = Game(id: id, name: name, engine: engine, directory: dest,
-                        entry: entry, addedAt: Date(), serverPort: port)
+        let game = Game(id: id, name: name, engine: result.engine, directory: dest,
+                        entry: result.entry, addedAt: Date(), serverPort: port)
         games.append(game)
         save()
         return game
@@ -113,11 +120,25 @@ final class GameStore: ObservableObject {
 
     // MARK: - 解压
 
-    private func unzip(_ archive: Archive, to dest: URL) throws {
+    private static func shouldSkip(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        if lower.hasPrefix("/") || lower.contains("../") { return true }
+        let last = (lower as NSString).lastPathComponent
+        // NW.js 桌面运行时文件，WebView 用不到，跳过可省 ~160MB 并减少解压文件数
+        if last.hasSuffix(".dll") || last.hasSuffix(".exe") { return true }
+        if last.hasSuffix(".pak") { return true }
+        if last == "v8_context_snapshot.bin" || last == "icudtl.dat" { return true }
+        if lower.hasPrefix("swiftshader/") || lower.hasPrefix("./swiftshader/") { return true }
+        if last == ".ds_store" { return true }
+        return false
+    }
+
+    private static func unzip(_ archive: Archive, to dest: URL) throws {
         for entry in archive {
-            let path = entry.path
-            // 防御路径穿越 / 绝对路径
-            if path.hasPrefix("/") || path.contains("../") { continue }
+            var path = entry.path
+            while path.hasPrefix("./") { path.removeFirst(2) }
+            if path.isEmpty || path == "." { continue }
+            if shouldSkip(path) { continue }
             let out = dest.appendingPathComponent(path)
             if entry.type == .directory {
                 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -132,7 +153,7 @@ final class GameStore: ObservableObject {
     // MARK: - 引擎识别
 
     /// 在解压目录里找 index.html。优先 www 目录，再取最浅的；返回相对入口文件路径。
-    private func detectEntry(in root: URL) -> String? {
+    private static func detectEntry(in root: URL) -> String? {
         var best: (entry: String, depth: Int, isWww: Bool)? = nil
 
         func consider(_ dir: URL, _ relDir: String) {
@@ -167,17 +188,14 @@ final class GameStore: ObservableObject {
         return best?.entry
     }
 
-    private func detectEngine(directory: URL, entry: String) -> String? {
+    private static func detectEngine(directory: URL, entry: String) -> String? {
         let base = directory.appendingPathComponent(entry).deletingLastPathComponent()
-        // RPG Maker MV：js/rpg_core.js + js/plugins.js
         if fileExists(base, "js/rpg_core.js") || fileExists(base, "js/plugins.js") {
             return "rpgmv"
         }
-        // RPG Maker MZ：js/rmmz_core.js
         if fileExists(base, "js/rmmz_core.js") {
             return "rpgmz"
         }
-        // Tyrano：tyrano/ 目录
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: base.appendingPathComponent("tyrano").path, isDirectory: &isDir),
            isDir.boolValue {
@@ -191,7 +209,7 @@ final class GameStore: ObservableObject {
         return "html5"
     }
 
-    private func fileExists(_ base: URL, _ rel: String) -> Bool {
+    private static func fileExists(_ base: URL, _ rel: String) -> Bool {
         FileManager.default.fileExists(atPath: base.appendingPathComponent(rel).path)
     }
 }

@@ -75,9 +75,24 @@ struct LibraryView: View {
             }
         }
         .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [.zip, UTType(filenameExtension: "apk") ?? .data],
+                      allowedContentTypes: [.zip, .data],
                       allowsMultipleSelection: false) { result in
             handleImport(result)
+        }
+        .overlay {
+            if store.isImporting {
+                ZStack {
+                    Color.black.opacity(0.45).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在导入并解压，大包可能需要几分钟…")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(18)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(.regularMaterial))
+                }
+            }
         }
         .alert("导入失败", isPresented: .init(get: { importError != nil },
                                              set: { if !$0 { importError = nil } })) {
@@ -103,11 +118,16 @@ struct LibraryView: View {
 
     private func handleImport(_ result: Result<[URL], Error>) {
         do {
-            let urls = try result.get()
-            guard let url = urls.first else { return }
+            guard let url = try result.get().first else { return }
             let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            _ = try store.importArchive(from: url, displayName: url.lastPathComponent)
+            Task {
+                do {
+                    _ = try await store.importArchiveAsync(from: url, displayName: url.lastPathComponent)
+                } catch {
+                    importError = error.localizedDescription
+                }
+                if accessing { url.stopAccessingSecurityScopedResource() }
+            }
         } catch {
             importError = error.localizedDescription
         }
