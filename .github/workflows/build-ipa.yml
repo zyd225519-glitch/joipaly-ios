@@ -107,13 +107,29 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" com.gb.gamebox data 2>/dev/null || true)
+          echo "DATA=$CONTAINER"
+          echo "--- seed legacy Ren'Py folder + old root saves (0.2.0 migration) ---"
+          if [ -n "$CONTAINER" ]; then
+            mkdir -p "$CONTAINER/Documents/renpygame"
+            cp -R "$APP/base/game" "$CONTAINER/Documents/renpygame/game"
+            printf '%s' 'LegacyRenpy' > "$CONTAINER/Documents/renpygame/name.txt"
+            printf '%s' 'dummy-save' > "$CONTAINER/Documents/auto-1-LT1.save"
+            printf '%s' 'dummy-persistent' > "$CONTAINER/Documents/persistent"
+          fi
           echo "--- normal mode launch ---"
           xcrun simctl launch "$UDID" com.gb.gamebox > /tmp/gb_launch1.log 2>&1 || echo "normal launch exit=$?" >> /tmp/gb_launch1.log
           cat /tmp/gb_launch1.log || true
           sleep 8
           xcrun simctl io "$UDID" screenshot dist/sim_gamebox.png || true
-          CONTAINER=$(xcrun simctl get_app_container "$UDID" com.gb.gamebox data 2>/dev/null || true)
-          echo "DATA=$CONTAINER"
+          echo "--- legacy migration results ---"
+          if [ -n "$CONTAINER" ]; then
+            cat "$CONTAINER/Documents/games.json" || true
+            echo
+            echo "legacy folder exists: $(test -e "$CONTAINER/Documents/renpygame" && echo yes || echo no)"
+            find "$CONTAINER/Documents/RenPyGames" -maxdepth 3 -name 'script.rpyc' 2>/dev/null || true
+            find "$CONTAINER/Documents/RenPySaves" -maxdepth 2 -type f 2>/dev/null || true
+          fi
           echo "--- in-app Ren'Py import test (x-game APK-style zip) ---"
           xcrun simctl terminate "$UDID" com.gb.gamebox 2>/dev/null || true
           if [ -n "$CONTAINER" ]; then
