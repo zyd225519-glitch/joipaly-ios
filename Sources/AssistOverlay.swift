@@ -89,7 +89,7 @@ enum AssistKeyCatalog {
 /// panels. The D-pad sits bottom-left, the extra keyboard keys sit around the
 /// upper edges and right side, all semi-transparent over the game.
 struct VirtualGamepadOverlay: View {
-    let controller: WebController
+    let controller: any AssistInputSink
     let game: Game
 
     var body: some View {
@@ -133,7 +133,7 @@ struct VirtualGamepadOverlay: View {
 struct JoiPadKey: View {
     let label: String
     let code: Int
-    let controller: WebController
+    let controller: any AssistInputSink
     let circular: Bool
     let opacity: Double
     let scale: CGFloat
@@ -198,7 +198,7 @@ struct JoiPadKey: View {
 
 /// Cross-shaped D-pad. A single dragging thumb can hold diagonal directions.
 struct JoiDPad: View {
-    let controller: WebController
+    let controller: any AssistInputSink
     let opacity: Double
 
     @State private var held: Set<Int> = []
@@ -341,8 +341,8 @@ struct AssistGameMenu: View {
     let onFullKeyboard: () -> Void
     let onSettings: () -> Void
     let onToggleGamepad: () -> Void
-    let onRotate: () -> Void
-    let onExit: () -> Void
+    let onRotate: (() -> Void)?
+    let onExit: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -353,10 +353,14 @@ struct AssistGameMenu: View {
             row("虚拟手柄设置", "gearshape", action: onSettings)
             divider
             row(gamepadVisible ? "隐藏虚拟手柄" : "显示虚拟手柄", "gamecontroller", action: onToggleGamepad)
-            divider
-            row("旋转屏幕", "rotate.right", action: onRotate)
-            divider
-            row("退出游戏", "xmark.square", tint: .red, action: onExit)
+            if let onRotate {
+                divider
+                row("旋转屏幕", "rotate.right", action: onRotate)
+            }
+            if let onExit {
+                divider
+                row("退出游戏", "xmark.square", tint: .red, action: onExit)
+            }
         }
         .frame(width: 224)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.86)))

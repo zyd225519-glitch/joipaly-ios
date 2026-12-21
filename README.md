@@ -68,19 +68,27 @@ ModManager.loadMods(mods)
 - 原 ModManager 的 Mod 管理 UI 不提供；要关 Mod 可在长按菜单关闭 Mod 兼容模式（会走回原版 ModManager，通常仍卡启动）
 - 特殊 ModManager 版本、非 `js/modManager.js` 路径需要在检测/桥接里加适配
 
-## 虚拟手柄 / 全键盘（v0.2.7，JoiPlay 风格）
+## 固定辅助层：虚拟手柄 / 全键盘（v0.3.0，JoiPlay 风格）
 
-所有 HTML5 / RPG Maker MV / MZ / Tyrano 游戏的画面上直接覆盖半透明虚拟手柄（不再使用底部悬浮球和弹出面板）：
+辅助功能从 HTML5 专用改成 GameBox 的固定公共能力，HTML5 / RPG Maker MV/MZ / Tyrano 和 Ren'Py 原生模式都使用同一套控件、设置和按键模型：
 
 - **左侧**：十字方向键（可滑动斜向，中心为确认）
 - **右侧**：Z / X / CTRL_LEFT / SHIFT_LEFT / Q / R 圆形键
 - **上方两侧**：ENTER / F2 / F8 / ESCAPE 长方形键
-- 外观与布局按 JoiPlay 参考图复刻，半透明叠在游戏上；顶部中间小箭头打开游戏内菜单（返回游戏、全键盘、虚拟手柄设置、显示/隐藏虚拟手柄、旋转屏幕、退出游戏）
-- 右上角齿轮打开**本游戏**的虚拟手柄设置：启用/关闭虚拟手柄、方向键/辅助按键开关、透明度、按键大小、10 个按键的键位映射、恢复默认
-- 顶部键盘图标或菜单“全键盘”：完整 QWERTY、数字、符号、F1–F12、方向/PgUp/PgDn/Home/End 等按键；Shift 可输入大写/符号；页面聚焦输入框时会插入文本
-- 设置按游戏保存在 `games.json`；游戏库长按游戏也可快速隐藏/显示虚拟手柄
-- 按键通过合成 `keydown`/`keyup` 派发，带 `key`、`code`、`keyCode`、`which` 和 Shift/Ctrl/Alt 状态；页面失焦或退出游戏会释放所有按键
-- 该浮层仅用于 HTML5 系播放器；Ren'Py 原生模式暂未加入
+- 顶部固定控制：左上角退出、顶部中间箭头菜单、右上角键盘/齿轮设置
+- 全键盘包含 QWERTY、数字、符号、F1–F12、方向/PgUp/PgDn/Home/End；Shift 可输入大写/符号
+- 虚拟手柄与键盘设置按游戏保存在 `games.json`：启停、方向键/辅助键开关、透明度、按键大小、10 键映射、恢复默认
+- **HTML5 系**：`WebController` 通过 JS 合成 `keydown`/`keyup` 注入页面
+- **Ren'Py 原生模式**：`SDLAssistController` 通过 `SDL_PushEvent` 注入键盘事件和 `SDL_TEXTINPUT`；输入层放在 SDL 画面上方，并确保空白区域的触摸继续传给游戏
+- Ren'Py 模式下也会显示顶部箭头/键盘/齿轮和右上角退出按钮；退出后重新打开 GameBox 会回到游戏库
+- 新增游戏引擎时，只需要实现 `AssistInputSink`（keyDown/keyUp/tap/releaseAll/inputAction），并挂载辅助层即可复用这套功能
+
+实现分层：
+
+- `AssistInputSink`：引擎无关的输入接口
+- `VirtualGamepadOverlay` / `FullKeyboardPanel` / `AssistGameMenu` / `AssistSettingsView`：公共 SwiftUI 控件
+- `AssistOverlayHost`：SwiftUI 页面内嵌的完整辅助层（HTML5 使用）
+- `NativeAssistOverlayController`：给原生/UIKit 画面上的分体式辅助层（Ren'Py 使用，空白区域触摸可穿透）
 
 ## 后台恢复（v0.2.10 / v0.2.12）
 

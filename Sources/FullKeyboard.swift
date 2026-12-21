@@ -28,7 +28,7 @@ struct FullKeySpec {
 /// keys. It dispatches synthetic keydown/keyup to the game and inserts text into
 /// a focused input/textarea/contenteditable element when present.
 struct FullKeyboardPanel: View {
-    let controller: WebController
+    let controller: any AssistInputSink
     let onClose: () -> Void
 
     private static let rows: [[FullKeySpec]] = {
@@ -137,7 +137,7 @@ struct FullKeyboardPanel: View {
 
 private struct FullKeyboardKeyView: View {
     let spec: FullKeySpec
-    let controller: WebController
+    let controller: any AssistInputSink
 
     @State private var pressed = false
 
@@ -168,9 +168,9 @@ private struct FullKeyboardKeyView: View {
                             case .text:
                                 if let text = spec.text { controller.inputAction("text", text: text) }
                             case .backspace:
-                                controller.inputAction("backspace")
+                                controller.inputAction("backspace", text: "")
                             case .enter:
-                                controller.inputAction("enter")
+                                controller.inputAction("enter", text: "")
                             case .normal:
                                 break
                             }

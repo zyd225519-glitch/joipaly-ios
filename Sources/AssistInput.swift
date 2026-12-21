@@ -231,7 +231,7 @@ enum AssistInput {
 }
 
 /// Bridges SwiftUI assist controls to the WKWebView.
-final class WebController: ObservableObject {
+final class WebController: ObservableObject, AssistInputSink {
     weak var webView: WKWebView?
 
     func keyDown(_ code: Int) {

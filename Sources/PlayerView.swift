@@ -15,13 +15,6 @@ struct PlayerView: View {
     @State private var errorText: String?
     @State private var rotated = false
     @StateObject private var webController = WebController()
-    @State private var showGameMenu = false
-    @State private var showAssistSettings = false
-    @State private var showFullKeyboard = false
-
-    private var currentGame: Game {
-        store.games.first(where: { $0.id == game.id }) ?? game
-    }
 
     private var usesRpgSaveResume: Bool {
         game.engine == "rpgmv" || game.engine == "rpgmz"
@@ -31,16 +24,16 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             gameContent
-            topBar
         }
         .statusBar(hidden: true)
-        .overlay { gamepadOverlay }
-        .overlay(alignment: .bottom) { keyboardOverlay }
-        .overlay(alignment: .top) { gameMenuOverlay }
-        .overlay { settingsOverlay }
-        .onChange(of: showGameMenu) { _ in webController.releaseAll() }
-        .onChange(of: showFullKeyboard) { _ in webController.releaseAll() }
-        .onChange(of: showAssistSettings) { _ in webController.releaseAll() }
+        .overlay {
+            AssistOverlayHost(store: store,
+                              game: game,
+                              controller: webController,
+                              isLoaded: url != nil,
+                              onExit: { exitGame() },
+                              onRotate: { rotateToLandscape() })
+        }
         .onChange(of: scenePhase) { phase in
             handleScenePhase(phase)
         }
@@ -97,134 +90,6 @@ struct PlayerView: View {
                 Text("正在启动…").foregroundColor(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private var topBar: some View {
-        VStack {
-            ZStack {
-                HStack {
-                    Button {
-                        exitGame()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 28))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.white, .black.opacity(0.55))
-                            .padding(10)
-                    }
-                    Spacer()
-                    if url != nil {
-                        HStack(spacing: 0) {
-                            Button {
-                                showFullKeyboard.toggle()
-                                showGameMenu = false
-                                showAssistSettings = false
-                            } label: {
-                                topBarIcon("keyboard", active: showFullKeyboard)
-                            }
-                            Button {
-                                showAssistSettings = true
-                                showGameMenu = false
-                                showFullKeyboard = false
-                            } label: {
-                                topBarIcon("gearshape.fill")
-                            }
-                        }
-                    }
-                }
-
-                if url != nil {
-                    Button {
-                        showGameMenu.toggle()
-                    } label: {
-                        Image(systemName: showGameMenu ? "chevron.up.circle.fill" : "chevron.down.circle.fill")
-                            .font(.system(size: 26))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.white, .black.opacity(0.55))
-                            .padding(8)
-                    }
-                }
-            }
-            Spacer()
-        }
-    }
-
-    private func topBarIcon(_ name: String, active: Bool = false) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 26))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(active ? Color.accentColor : Color.white, Color.black.opacity(0.55))
-            .padding(8)
-    }
-
-    @ViewBuilder
-    private var gamepadOverlay: some View {
-        if url != nil,
-           currentGame.showsAssistGamepad,
-           !showAssistSettings,
-           !showGameMenu,
-           !showFullKeyboard {
-            VirtualGamepadOverlay(controller: webController, game: currentGame)
-        }
-    }
-
-    @ViewBuilder
-    private var keyboardOverlay: some View {
-        if showFullKeyboard {
-            FullKeyboardPanel(controller: webController) {
-                showFullKeyboard = false
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
-        }
-    }
-
-    @ViewBuilder
-    private var gameMenuOverlay: some View {
-        if showGameMenu {
-            AssistGameMenu(
-                gamepadVisible: currentGame.showsAssistGamepad,
-                onResume: { showGameMenu = false },
-                onFullKeyboard: {
-                    showGameMenu = false
-                    showFullKeyboard.toggle()
-                },
-                onSettings: {
-                    showGameMenu = false
-                    showFullKeyboard = false
-                    showAssistSettings = true
-                },
-                onToggleGamepad: {
-                    let next = !currentGame.showsAssistGamepad
-                    store.update(game) { $0.assistGamepad = next }
-                    showGameMenu = false
-                },
-                onRotate: {
-                    showGameMenu = false
-                    rotateToLandscape()
-                },
-                onExit: { exitGame() }
-            )
-            .padding(.top, 58)
-        }
-    }
-
-    @ViewBuilder
-    private var settingsOverlay: some View {
-        if showAssistSettings {
-            GeometryReader { geometry in
-                ZStack {
-                    Color.black.opacity(0.45)
-                        .ignoresSafeArea()
-                        .onTapGesture { showAssistSettings = false }
-                    AssistSettingsView(store: store, game: game) {
-                        showAssistSettings = false
-                    }
-                    .frame(width: max(280, min(560, geometry.size.width - 32)),
-                           height: max(240, min(390, geometry.size.height - 32)))
-                }
-            }
         }
     }
 

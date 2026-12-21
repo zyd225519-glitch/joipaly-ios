@@ -65,18 +65,15 @@ struct Game: Identifiable, Codable, Hashable {
     }
 
     var showsAssistKeyboard: Bool {
-        if engine == "renpy" { return false }
         return assistKeyboard ?? true
     }
 
     var showsAssistWheel: Bool {
-        if engine == "renpy" { return false }
         return assistWheel ?? true
     }
 
     /// 虚拟手柄总开关；兼容 0.2.6 的两个旧开关。
     var showsAssistGamepad: Bool {
-        if engine == "renpy" { return false }
         if let value = assistGamepad { return value }
         if assistKeyboard == false && assistWheel == false { return false }
         return true

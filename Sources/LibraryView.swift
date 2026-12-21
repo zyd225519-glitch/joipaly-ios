@@ -63,12 +63,12 @@ struct LibraryView: View {
                                         Label(game.usesModCompat ? "关闭 Mod 兼容模式" : "开启 Mod 兼容模式",
                                               systemImage: "puzzlepiece.extension")
                                     }
-                                    Button {
-                                        store.update(game) { $0.assistGamepad = !game.showsAssistGamepad }
-                                    } label: {
-                                        Label(game.showsAssistGamepad ? "隐藏虚拟手柄" : "显示虚拟手柄",
-                                              systemImage: "gamecontroller")
-                                    }
+                                }
+                                Button {
+                                    store.update(game) { $0.assistGamepad = !game.showsAssistGamepad }
+                                } label: {
+                                    Label(game.showsAssistGamepad ? "隐藏虚拟手柄" : "显示虚拟手柄",
+                                          systemImage: "gamecontroller")
                                 }
                                 Button {
                                     renaming = game
