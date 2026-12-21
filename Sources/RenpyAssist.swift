@@ -474,7 +474,25 @@ final class RenpyAssistInstaller {
         }) {
             return (store, game)
         }
-        return nil
+
+        // Legacy embedded games, CI test targets, or a target whose games.json
+        // entry is missing still get the fixed assist overlay. Settings updates
+        // for this transient fallback are in-memory only.
+        guard FileManager.default.fileExists(atPath: targetURL.appendingPathComponent("game").path) else {
+            return nil
+        }
+        let nameText = (try? String(contentsOf: targetURL.appendingPathComponent("name.txt"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (nameText?.isEmpty == false) ? nameText! : targetID
+        let transient = Game(
+            id: UUID(),
+            name: name,
+            engine: "renpy",
+            directory: targetURL,
+            entry: "game/script.rpyc",
+            addedAt: Date()
+        )
+        return (store, transient)
     }
 }
 
