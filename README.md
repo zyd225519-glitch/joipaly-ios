@@ -82,6 +82,14 @@ ModManager.loadMods(mods)
 - 按键通过合成 `keydown`/`keyup` 派发，带 `key`、`code`、`keyCode`、`which` 和 Shift/Ctrl/Alt 状态；页面失焦或退出游戏会释放所有按键
 - 该浮层仅用于 HTML5 系播放器；Ren'Py 原生模式暂未加入
 
+## 后台恢复（v0.2.10）
+
+- 切到后台时暂停 WebAudio/HTML 媒体，避免后台继续发声
+- RPG Maker MV/MZ 游戏在切后台时会通过引擎自己的 `DataManager.makeSaveContents` 拍一份临时进度快照
+- 如果 iOS 在后台杀掉了 WKWebView 的 WebContent 进程，回到 GameBox 后自动重载页面并用该快照恢复到地图，不再从标题重新开始
+- 快照存在 `localStorage`，空间不够时回退到 `IndexedDB`；正常退出游戏或全新启动游戏时会清理，不会把旧进度误当新游戏恢复
+- 其它 HTML5/Tyrano 游戏没有统一的存档接口，暂时只做后台音频暂停
+
 ## 使用
 
 1. 把游戏打包成 zip（或直接选 apk，APK 本质是 zip，解压后自动找 `www/` 或 `assets/www/`）。

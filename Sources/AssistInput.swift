@@ -254,6 +254,18 @@ final class WebController: ObservableObject {
         run("window.__gbReleaseAll && window.__gbReleaseAll();")
     }
 
+    func setPaused(_ paused: Bool) {
+        run("window.__gbSetPaused && window.__gbSetPaused(\(paused ? "true" : "false"));")
+    }
+
+    func takeBackgroundSnapshot() {
+        run("window.__gbTakeBackgroundSnapshot && window.__gbTakeBackgroundSnapshot();")
+    }
+
+    func clearBackgroundSnapshot() {
+        run("window.__gbClearBackgroundSnapshot && window.__gbClearBackgroundSnapshot();")
+    }
+
     private func jsonString(_ value: String) -> String {
         if let data = try? JSONEncoder().encode(value), let json = String(data: data, encoding: .utf8) {
             return json

@@ -9,6 +9,7 @@ struct PlayerView: View {
     @ObservedObject var store: GameStore
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var server: LocalHTTPServer?
     @State private var url: URL?
     @State private var errorText: String?
@@ -20,6 +21,10 @@ struct PlayerView: View {
 
     private var currentGame: Game {
         store.games.first(where: { $0.id == game.id }) ?? game
+    }
+
+    private var usesRpgSaveResume: Bool {
+        game.engine == "rpgmv" || game.engine == "rpgmz"
     }
 
     var body: some View {
@@ -36,9 +41,14 @@ struct PlayerView: View {
         .onChange(of: showGameMenu) { _ in webController.releaseAll() }
         .onChange(of: showFullKeyboard) { _ in webController.releaseAll() }
         .onChange(of: showAssistSettings) { _ in webController.releaseAll() }
+        .onChange(of: scenePhase) { phase in
+            handleScenePhase(phase)
+        }
         .onAppear { startServer() }
         .onDisappear {
             webController.releaseAll()
+            webController.setPaused(true)
+            webController.clearBackgroundSnapshot()
             server?.stop()
             server = nil
             if rotated {
@@ -47,10 +57,29 @@ struct PlayerView: View {
         }
     }
 
+    private func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            webController.setPaused(false)
+        case .inactive, .background:
+            webController.releaseAll()
+            webController.setPaused(true)
+            webController.takeBackgroundSnapshot()
+        @unknown default:
+            break
+        }
+    }
+
+    private func exitGame() {
+        webController.releaseAll()
+        webController.clearBackgroundSnapshot()
+        dismiss()
+    }
+
     @ViewBuilder
     private var gameContent: some View {
         if let url {
-            WebView(url: url, controller: webController)
+            WebView(url: url, controller: webController, enableResume: usesRpgSaveResume)
                 .ignoresSafeArea()
         } else if let errorText {
             VStack(spacing: 12) {
@@ -76,7 +105,7 @@ struct PlayerView: View {
             ZStack {
                 HStack {
                     Button {
-                        dismiss()
+                        exitGame()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 28))
@@ -175,7 +204,7 @@ struct PlayerView: View {
                     showGameMenu = false
                     rotateToLandscape()
                 },
-                onExit: { dismiss() }
+                onExit: { exitGame() }
             )
             .padding(.top, 58)
         }
@@ -290,9 +319,10 @@ enum DebugLog {
 struct WebView: UIViewRepresentable {
     let url: URL
     let controller: WebController
+    let enableResume: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(enableResume: enableResume)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -315,6 +345,16 @@ struct WebView: UIViewRepresentable {
                                   injectionTime: .atDocumentStart,
                                   forMainFrameOnly: true)
         contentController.addUserScript(assist)
+        let lifecycle = WKUserScript(source: PageLifecycle.source,
+                                     injectionTime: .atDocumentStart,
+                                     forMainFrameOnly: true)
+        contentController.addUserScript(lifecycle)
+        if enableResume {
+            let resume = WKUserScript(source: PageResume.source,
+                                      injectionTime: .atDocumentStart,
+                                      forMainFrameOnly: true)
+            contentController.addUserScript(resume)
+        }
         config.userContentController = contentController
 
         let web = WKWebView(frame: .zero, configuration: config)
@@ -333,7 +373,14 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        private let enableResume: Bool
         private var terminationReloads = 0
+        private var isRecoveryReload = false
+
+        init(enableResume: Bool) {
+            self.enableResume = enableResume
+            super.init()
+        }
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
@@ -346,11 +393,23 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-            terminationReloads = 0
+            if enableResume && isRecoveryReload {
+                webView.evaluateJavaScript("window.__gbAllowResume = true;", completionHandler: nil)
+            }
             DebugLog.write("nav commit")
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if enableResume {
+                if isRecoveryReload {
+                    webView.evaluateJavaScript("window.__gbAllowResume = true;", completionHandler: nil)
+                    isRecoveryReload = false
+                } else {
+                    // Fresh game launch / ordinary navigation: discard any stale
+                    // resume snapshot instead of surprisingly restoring an old state.
+                    webView.evaluateJavaScript("window.__gbClearBackgroundSnapshot && window.__gbClearBackgroundSnapshot();", completionHandler: nil)
+                }
+            }
             terminationReloads = 0
             DebugLog.write("nav finish url=\(webView.url?.absoluteString ?? "nil")")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
@@ -376,6 +435,7 @@ struct WebView: UIViewRepresentable {
                 return
             }
             terminationReloads += 1
+            isRecoveryReload = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 webView.reload()
             }
