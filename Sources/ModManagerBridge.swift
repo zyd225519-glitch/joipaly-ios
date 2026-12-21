@@ -1175,40 +1175,116 @@ enum ModManagerBridge {
     });
   }
 
+  var modMemoryAnalysisCache = {};
+
+  function countPattern(text, pattern) {
+    var matches = text.match(pattern);
+    return matches ? matches.length : 0;
+  }
+
+  function analyzeModSource(text) {
+    var source = text || '';
+    var kb = Math.round(source.length / 1024);
+    var imageOps = countPattern(source,
+      /ImageManager|loadBitmap|new\s+Image\b|createImageBitmap|ImageData|drawImage|getContext|loadImage|loadPicture|reserveBitmap|requestBitmap|Bitmap/gi);
+    var cacheOps = countPattern(source,
+      /\bcache\b|Cache|preload|loadAll|Promise\.all|reserveBitmap|requestBitmap/gi);
+    var canvasOps = countPattern(source, /WebGL|texImage2D|gl\.tex|shader|PIXI|Texture/gi);
+    var fsOps = countPattern(source,
+      /readdirSync|readFileSync|readdir\(|glob|walkSync|walk\(/gi);
+    var heavy = kb >= 150 && imageOps >= 20 &&
+      (cacheOps >= 20 || canvasOps >= 20 || fsOps >= 200);
+    return {
+      heavy: heavy,
+      kb: kb,
+      imageOps: imageOps,
+      cacheOps: cacheOps,
+      canvasOps: canvasOps,
+      fsOps: fsOps
+    };
+  }
+
+  function fetchModMemoryAnalysis(name) {
+    if (modMemoryAnalysisCache[name]) return modMemoryAnalysisCache[name];
+    modMemoryAnalysisCache[name] = fetchText(scriptURL(name))
+      .then(analyzeModSource)
+      .catch(function () {
+        return { heavy: false, kb: 0, imageOps: 0, cacheOps: 0, canvasOps: 0, fsOps: 0, unreadable: true };
+      });
+    return modMemoryAnalysisCache[name];
+  }
+
+  function detectLowMemoryMods(mods) {
+    var analysis = {};
+    var chain = Promise.resolve();
+    mods.forEach(function (mod) {
+      if (!mod || !mod.name) return;
+      chain = chain.then(function () {
+        return fetchModMemoryAnalysis(mod.name).then(function (result) {
+          analysis[mod.name] = result;
+        });
+      });
+    });
+    return chain.then(function () {
+      var skipped = {};
+      Object.keys(analysis).forEach(function (name) {
+        if (analysis[name].heavy) skipped[name] = analysis[name];
+      });
+      Object.keys(skipped).forEach(function (heavyName) {
+        mods.forEach(function (mod) {
+          if (!mod || !mod.name || skipped[mod.name]) return;
+          if (mod.name.indexOf(heavyName + '/') === 0) {
+            skipped[mod.name] = {
+              nestedUnder: heavyName,
+              kb: analysis[mod.name] ? analysis[mod.name].kb : 0
+            };
+          }
+        });
+      });
+      return skipped;
+    });
+  }
+
+  function loadSelectedMods(selected) {
+    var chain = Promise.resolve();
+    selected.forEach(function (mod) {
+      if (!mod || !mod.name) return;
+      chain = chain.then(function () {
+        return loadScript(scriptURL(mod.name));
+      });
+    });
+    return chain.then(function () {
+      log('mods loaded', stats.loaded.length, 'missing', stats.missing.length);
+    });
+  }
+
   function loadMods(mods) {
     return ensureFS().then(function () {
       installNodeShims();
-      var lowMemorySkip = {
-        FastCutIns: true,
-        ImageReplacer: true,
-        FastCutIns_ImageReplacerIntegration: true,
-        CC_Mod: true,
-        ImagePacks: true,
-        InfiniteAnimatedCutIns: true
-      };
       var selected = mods || [];
-      if (window.__GAMEBOX_LOW_MEMORY__) {
-        var skipped = [];
-        selected = selected.filter(function (mod) {
-          if (mod && mod.name && lowMemorySkip[mod.name]) {
-            skipped.push(mod.name);
-            return false;
-          }
-          return true;
-        });
-        if (skipped.length) {
-          log('low memory mode skipped', skipped.join(', '));
-        }
+      if (!window.__GAMEBOX_LOW_MEMORY__) {
+        return loadSelectedMods(selected);
       }
-      var chain = Promise.resolve();
-      selected.forEach(function (mod) {
-        if (!mod || !mod.name) return;
-        chain = chain.then(function () {
-          return loadScript(scriptURL(mod.name));
+      return detectLowMemoryMods(selected).then(function (skipped) {
+        var names = Object.keys(skipped);
+        if (!names.length) {
+          log('low memory auto-skip: none');
+          return loadSelectedMods(selected);
+        }
+        var report = names.map(function (name) {
+          var analysis = skipped[name];
+          if (analysis.nestedUnder) {
+            return name + ' (nested, parent ' + analysis.nestedUnder + ')';
+          }
+          return name + ' [' + analysis.kb + 'KB img=' + analysis.imageOps +
+            ' cache=' + analysis.cacheOps + ' canvas=' + analysis.canvasOps +
+            ' fs=' + analysis.fsOps + ']';
+        }).join('; ');
+        log('low memory auto-skipped', report);
+        var filtered = selected.filter(function (mod) {
+          return !(mod && mod.name && skipped[mod.name]);
         });
-      });
-      return chain.then(function () {
-        log('mods loaded', stats.loaded.length, 'missing', stats.missing.length);
+        return loadSelectedMods(filtered);
       });
     });
   }

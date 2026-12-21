@@ -114,7 +114,8 @@ ModManager.loadMods(mods)
 - **低内存安全模式（全局开关）**
   - 默认关闭，由 `AppSettings` 持久化到 UserDefaults
   - 开启后对所有 RPG Maker MV/MZ 游戏生效，下次启动游戏时读取
-  - 带 ModManager 的游戏在加载时跳过高内存 Mod：`FastCutIns`、`ImageReplacer`、`FastCutIns_ImageReplacerIntegration`、`CC_Mod`、`ImagePacks`、`InfiniteAnimatedCutIns`
+  - 带 ModManager 的游戏在每次启动时分析每个 Mod：脚本体积，以及 `ImageManager`/`Bitmap` 等图片操作、缓存/预载、画布/纹理、批量文件扫描相关代码量；达到阈值的 Mod 自动跳过，不依赖固定名单
+  - 被跳过的 Mod 和评分指标会写入 `gamebox-debug.log`，同时会连带跳过已经跳过 Mod 下的嵌套子模块
   - Karryn 这类游戏还会把图片缓存 TTL 从 60 秒进一步降到 30 秒
   - Ren'Py 与其他原生引擎的等效优化留待后续接入
 - **诊断与日志**

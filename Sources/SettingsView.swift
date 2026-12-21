@@ -22,7 +22,7 @@ struct SettingsView: View {
                 } header: {
                     Text("性能与内存")
                 } footer: {
-                    Text("开启后对所有 RPG Maker MV/MZ 游戏缩短图片缓存时间；带 ModManager 的游戏加载时会跳过 FastCutIns、ImageReplacer、FastCutIns_ImageReplacerIntegration、CC_Mod、ImagePacks、InfiniteAnimatedCutIns 等高内存 Mod。修改在下次启动游戏时生效；Ren'Py 与后续原生引擎会在后续版本接入。")
+                    Text("开启后对所有 RPG Maker MV/MZ 游戏缩短图片缓存时间；每个带 ModManager 的游戏启动时会分析各 Mod 的脚本体积以及图片、缓存、画布、文件扫描相关代码量，自动跳过评分达到阈值的高内存 Mod，不依赖固定名单。修改在下次启动游戏时生效；Ren'Py 与后续原生引擎会在后续版本接入。")
                 }
 
                 Section("诊断") {
