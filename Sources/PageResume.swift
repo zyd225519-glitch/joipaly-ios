@@ -26,7 +26,17 @@ enum PageResume {
   var loadingSnapshot = false;
   var restored = false;
   var lastStoredAt = 0;
+  var lastLogAt = 0;
   var started = Date.now();
+
+  function gbLog(message) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers &&
+          window.webkit.messageHandlers.gblog) {
+        window.webkit.messageHandlers.gblog.postMessage('resume: ' + message);
+      }
+    } catch (e) {}
+  }
 
   function openDB(cb) {
     try {
@@ -118,10 +128,10 @@ enum PageResume {
       if (!stored) saveToIDB(snap);
 
       lastStoredAt = now;
-      // Free the least-recently-used image cache; live sprites keep their bitmaps.
-      try {
-        if (window.ImageManager && typeof ImageManager.clear === 'function') ImageManager.clear();
-      } catch (e) {}
+      if (now - lastLogAt > 60000) {
+        lastLogAt = now;
+        gbLog('snapshot size=' + json.length + ' store=' + (stored ? 'localStorage' : 'indexedDB'));
+      }
       return true;
     } catch (e) {
       return false;
@@ -151,16 +161,20 @@ enum PageResume {
       if (typeof DataManager.createGameObjects !== 'function' ||
           typeof DataManager.extractSaveContents !== 'function' ||
           typeof JsonEx === 'undefined' || !window.Scene_Map) {
+        gbLog('restore unavailable');
         window.__gbClearBackgroundSnapshot();
         return false;
       }
+      gbLog('restore start size=' + snapshot.data.length);
       DataManager.createGameObjects();
       DataManager.extractSaveContents(JsonEx.parse(snapshot.data));
       snapshot = null;
       window.__gbClearBackgroundSnapshot();
       SceneManager.goto(Scene_Map);
+      gbLog('restored to map');
       return true;
     } catch (e) {
+      gbLog('restore failed ' + String(e && e.message || e));
       snapshot = null;
       window.__gbClearBackgroundSnapshot();
       return false;
@@ -201,6 +215,34 @@ enum PageResume {
     }
     if (restoreFromSnapshot()) clearInterval(timer);
   }, 250);
+
+  // Foreground WebContent crashes are possible too (memory pressure from heavy
+  // games). Keep a rolling recovery checkpoint while the player is in a map.
+  setInterval(function () {
+    try {
+      if (document.visibilityState !== 'hidden' &&
+          typeof window.__gbTakeBackgroundSnapshot === 'function') {
+        window.__gbTakeBackgroundSnapshot();
+      }
+    } catch (e) {}
+  }, 20000);
+
+  // Karryn's style of CacheMap keeps loaded images for 200 seconds by default.
+  // Shortening the TTL frees unused bitmaps earlier and lowers WebContent memory.
+  function tuneImageCacheTTL() {
+    try {
+      if (window.ImageManager && ImageManager.cache &&
+          typeof ImageManager.cache._defaultTtlSeconds === 'number') {
+        ImageManager.cache._defaultTtlSeconds =
+          Math.min(ImageManager.cache._defaultTtlSeconds, 60);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  var ttlTimer = setInterval(function () {
+    if (tuneImageCacheTTL() || Date.now() - started > 30000) clearInterval(ttlTimer);
+  }, 300);
 })();
 """#
 }

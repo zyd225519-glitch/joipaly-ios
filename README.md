@@ -82,12 +82,14 @@ ModManager.loadMods(mods)
 - 按键通过合成 `keydown`/`keyup` 派发，带 `key`、`code`、`keyCode`、`which` 和 Shift/Ctrl/Alt 状态；页面失焦或退出游戏会释放所有按键
 - 该浮层仅用于 HTML5 系播放器；Ren'Py 原生模式暂未加入
 
-## 后台恢复（v0.2.10）
+## 后台恢复（v0.2.10 / v0.2.12）
 
 - 切到后台时暂停 WebAudio/HTML 媒体，避免后台继续发声
 - RPG Maker MV/MZ 游戏在切后台时会通过引擎自己的 `DataManager.makeSaveContents` 拍一份临时进度快照
-- 如果 iOS 在后台杀掉了 WKWebView 的 WebContent 进程，回到 GameBox 后自动重载页面并用该快照恢复到地图，不再从标题重新开始
+- v0.2.12 起，在游戏中每 20 秒自动拍一次恢复快照，因此前台 WebContent 进程被系统回收后也能恢复到最近的地图进度，而不是回到标题
+- 如果 iOS 在后台杀掉了 WKWebView 的 WebContent 进程，回到 GameBox 后自动重载页面并用该快照恢复到地图
 - 快照存在 `localStorage`，空间不够时回退到 `IndexedDB`；正常退出游戏或全新启动游戏时会清理，不会把旧进度误当新游戏恢复
+- 对 Karryn 这类使用 CacheMap 的游戏，会把图片缓存默认 TTL 从 200 秒降到 60 秒，更早释放未使用的位图，降低 WebContent 内存压力
 - 其它 HTML5/Tyrano 游戏没有统一的存档接口，暂时只做后台音频暂停
 
 ## 音频兼容（v0.2.11）
