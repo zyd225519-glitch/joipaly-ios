@@ -344,7 +344,7 @@ final class NativeAssistOverlayController: NSObject {
                     .onTapGesture { [weak self] in self?.dismissModal() }
                 VStack {
                     Spacer()
-                    FullKeyboardPanel(controller: input) { [weak self] in
+                    FullKeyboardPanel(controller: self.input) { [weak self] in
                         self?.dismissModal()
                     }
                     .padding(.horizontal, 8)
@@ -361,7 +361,7 @@ final class NativeAssistOverlayController: NSObject {
                     .ignoresSafeArea()
                     .onTapGesture { [weak self] in self?.dismissModal() }
                 AssistGameMenu(
-                    gamepadVisible: currentGame.showsAssistGamepad,
+                    gamepadVisible: self.currentGame.showsAssistGamepad,
                     onResume: { [weak self] in self?.dismissModal() },
                     onFullKeyboard: { [weak self] in self?.presentKeyboard() },
                     onSettings: { [weak self] in self?.presentSettings() },
@@ -389,7 +389,7 @@ final class NativeAssistOverlayController: NSObject {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
                         .onTapGesture { [weak self] in self?.dismissModal() }
-                    AssistSettingsView(store: store, game: game) { [weak self] in
+                    AssistSettingsView(store: self.store, game: self.game) { [weak self] in
                         self?.dismissModal()
                     }
                     .frame(width: max(280, min(560, geometry.size.width - 32)),
