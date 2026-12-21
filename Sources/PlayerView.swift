@@ -15,6 +15,7 @@ struct PlayerView: View {
     @State private var errorText: String?
     @State private var rotated = false
     @StateObject private var webController = WebController()
+    @ObservedObject private var appSettings = AppSettings.shared
 
     private var usesRpgSaveResume: Bool {
         game.engine == "rpgmv" || game.engine == "rpgmz"
@@ -72,7 +73,8 @@ struct PlayerView: View {
     @ViewBuilder
     private var gameContent: some View {
         if let url {
-            WebView(url: url, controller: webController, enableResume: usesRpgSaveResume)
+            WebView(url: url, controller: webController, enableResume: usesRpgSaveResume,
+                    lowMemoryMode: appSettings.lowMemoryMode)
                 .ignoresSafeArea()
         } else if let errorText {
             VStack(spacing: 12) {
@@ -178,6 +180,40 @@ enum DebugLog {
             try? data.write(to: fileURL, options: .atomic)
         }
     }
+
+    /// Queue a final flush and read the whole log. Used by the in-app
+    /// diagnostics exporter.
+    static func fullText() -> String {
+        queue.sync {
+            flush()
+            guard let data = try? Data(contentsOf: fileURL) else { return "" }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+    }
+
+    /// Read only the most recent lines for the diagnostics preview.
+    static func recentText(maxLines: Int = 200) -> String {
+        let all = fullText()
+        guard maxLines > 0 else { return all }
+        let lines = all.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.suffix(maxLines).joined(separator: "\n")
+    }
+
+    static func sizeBytes() -> Int64 {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let size = attrs[.size] as? NSNumber else {
+            return 0
+        }
+        return size.int64Value
+    }
+
+    static func clear() {
+        queue.sync {
+            buffer = ""
+            flushScheduled = false
+            try? Data().write(to: fileURL, options: .atomic)
+        }
+    }
 }
 
 /// WKWebView 包装。
@@ -185,6 +221,7 @@ struct WebView: UIViewRepresentable {
     let url: URL
     let controller: WebController
     let enableResume: Bool
+    let lowMemoryMode: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(enableResume: enableResume)
@@ -197,6 +234,10 @@ struct WebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let contentController = WKUserContentController()
+        let flags = WKUserScript(source: "window.__GAMEBOX_LOW_MEMORY__ = \(lowMemoryMode ? "true" : "false");",
+                                 injectionTime: .atDocumentStart,
+                                 forMainFrameOnly: true)
+        contentController.addUserScript(flags)
         contentController.add(context.coordinator, name: "gblog")
         let script = WKUserScript(source: NWShims.source,
                                   injectionTime: .atDocumentStart,

@@ -2,7 +2,7 @@
 
 把 JoiPlay 的思路搬到 iPhone/iPad：一个 App，导入游戏压缩包，自动识别引擎并全屏运行。
 
-## 当前状态（v0.2.2）
+## 当前状态（v0.3.1）
 
 **已实现引擎（全部不需要 JIT、不需要越狱）：**
 
@@ -106,6 +106,22 @@ ModManager.loadMods(mods)
 - GameBox 本地服务器在请求文件不存在时会尝试等价音频扩展回退（如 `.rpgmvm` → `.rpgmvo`、`.m4a` → `.ogg`），让 WebAudio 仍能加载并解密
 - GameBox 启动时把 AVAudioSession 设为 `.playback`（可混音），静音拨片开启时游戏声音仍可播放
 - 音频会话和回退只作用于播放器页面，不改动游戏目录里的原始文件
+
+## 设置与诊断（v0.3.1）
+
+游戏库右上角新增齿轮入口，进入统一的 GameBox 设置页；以后的通用功能都放在这里。
+
+- **低内存安全模式（全局开关）**
+  - 默认关闭，由 `AppSettings` 持久化到 UserDefaults
+  - 开启后对所有 RPG Maker MV/MZ 游戏生效，下次启动游戏时读取
+  - 带 ModManager 的游戏在加载时跳过高内存 Mod：`FastCutIns`、`ImageReplacer`、`FastCutIns_ImageReplacerIntegration`、`CC_Mod`、`ImagePacks`、`InfiniteAnimatedCutIns`
+  - Karryn 这类游戏还会把图片缓存 TTL 从 60 秒进一步降到 30 秒
+  - Ren'Py 与其他原生引擎的等效优化留待后续接入
+- **诊断与日志**
+  - 显示版本、设备、游戏数量、低内存模式状态、日志大小、可用空间
+  - 预览最近 200 行 `gamebox-debug.log`
+  - 导出诊断报告（设备/游戏摘要 + 完整日志）或原始日志文件，可经系统分享发送
+  - 一键清空日志，不影响游戏数据和设置
 
 ## 使用
 

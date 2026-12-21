@@ -233,8 +233,9 @@ enum PageResume {
     try {
       if (window.ImageManager && ImageManager.cache &&
           typeof ImageManager.cache._defaultTtlSeconds === 'number') {
+        var limit = window.__GAMEBOX_LOW_MEMORY__ ? 30 : 60;
         ImageManager.cache._defaultTtlSeconds =
-          Math.min(ImageManager.cache._defaultTtlSeconds, 60);
+          Math.min(ImageManager.cache._defaultTtlSeconds, limit);
         return true;
       }
     } catch (e) {}

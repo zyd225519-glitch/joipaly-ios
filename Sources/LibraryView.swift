@@ -10,7 +10,7 @@ struct LibraryView: View {
     @State private var playing: Game?
     @State private var renaming: Game?
     @State private var newName = ""
-    @State private var showingLocalFiles = false
+    @State private var activeSheet: LibrarySheet?
     @State private var showingRenpyAlert = false
     @State private var renpyGameToLaunch: Game?
 
@@ -90,12 +90,17 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
-                        showingLocalFiles = true
+                        activeSheet = .localFiles
                     } label: {
                         Image(systemName: "folder")
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        activeSheet = .settings
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
                     Button {
                         importing = true
                     } label: {
@@ -104,9 +109,14 @@ struct LibraryView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingLocalFiles) {
-            LocalFilesView()
-                .environmentObject(store)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .localFiles:
+                LocalFilesView()
+                    .environmentObject(store)
+            case .settings:
+                SettingsView(store: store)
+            }
         }
         .fileImporter(isPresented: $importing,
                       allowedContentTypes: [.item],
@@ -189,4 +199,11 @@ struct LibraryView: View {
             importError = error.localizedDescription
         }
     }
+}
+
+private enum LibrarySheet: String, Identifiable {
+    case localFiles
+    case settings
+
+    var id: String { rawValue }
 }

@@ -1178,8 +1178,30 @@ enum ModManagerBridge {
   function loadMods(mods) {
     return ensureFS().then(function () {
       installNodeShims();
+      var lowMemorySkip = {
+        FastCutIns: true,
+        ImageReplacer: true,
+        FastCutIns_ImageReplacerIntegration: true,
+        CC_Mod: true,
+        ImagePacks: true,
+        InfiniteAnimatedCutIns: true
+      };
+      var selected = mods || [];
+      if (window.__GAMEBOX_LOW_MEMORY__) {
+        var skipped = [];
+        selected = selected.filter(function (mod) {
+          if (mod && mod.name && lowMemorySkip[mod.name]) {
+            skipped.push(mod.name);
+            return false;
+          }
+          return true;
+        });
+        if (skipped.length) {
+          log('low memory mode skipped', skipped.join(', '));
+        }
+      }
       var chain = Promise.resolve();
-      (mods || []).forEach(function (mod) {
+      selected.forEach(function (mod) {
         if (!mod || !mod.name) return;
         chain = chain.then(function () {
           return loadScript(scriptURL(mod.name));
