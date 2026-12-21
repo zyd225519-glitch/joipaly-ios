@@ -1,13 +1,27 @@
 import Foundation
 
-/// Forwards JS errors / warnings and GameBox bridge logs to the native
-/// Documents/gamebox-debug.log via the "gblog" WKScriptMessageHandler.
-/// This makes WKWebView-only failures visible over USB without Safari Web Inspector.
+/// Forwards a small, rate-limited stream of JS errors and GameBox bridge logs to
+/// the native debug log. Full console spam (especially per-file warnings from
+/// heavy mods) is deliberately dropped so message handling cannot stall the UI.
 enum JSLogForwarder {
     static let source = #"""
 (function () {
   if (window.__GAMEBOX_NATIVE_LOG__) return;
   window.__GAMEBOX_NATIVE_LOG__ = true;
+
+  var budget = 0;
+  var budgetReset = Date.now();
+
+  function allow() {
+    var now = Date.now();
+    if (now - budgetReset > 1000) {
+      budget = 0;
+      budgetReset = now;
+    }
+    if (budget >= 30) return false;
+    budget++;
+    return true;
+  }
 
   function fmt(a) {
     try {
@@ -20,9 +34,10 @@ enum JSLogForwarder {
   }
 
   function post(kind, args) {
+    if (!allow()) return;
     try {
       var msg = kind + ': ' + Array.prototype.map.call(args, fmt).join(' ');
-      window.webkit.messageHandlers.gblog.postMessage(msg.slice(0, 8000));
+      window.webkit.messageHandlers.gblog.postMessage(msg.slice(0, 2000));
     } catch (e) {}
   }
 
@@ -34,20 +49,13 @@ enum JSLogForwarder {
     };
   } catch (e) {}
 
-  try {
-    var origWarn = console.warn;
-    console.warn = function () {
-      post('console.warn', arguments);
-      try { return origWarn.apply(console, arguments); } catch (e) {}
-    };
-  } catch (e) {}
-
+  // Info is forwarded only for GameBox's own loader progress, not general logs.
   try {
     var origInfo = console.info;
     console.info = function () {
       try {
         var first = arguments && arguments[0];
-        if (typeof first === 'string' && first.indexOf('[GameBox') !== -1) {
+        if (typeof first === 'string' && first.indexOf('[GameBox ModLoader') !== -1) {
           post('console.info', arguments);
         }
       } catch (e) {}

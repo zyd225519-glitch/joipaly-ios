@@ -247,14 +247,35 @@ struct PlayerView: View {
 }
 
 /// 把关键调试信息写到 Documents/gamebox-debug.log，方便通过 USB 拉取。
+/// 写入在后台队列缓冲合并，避免高频 JS 日志阻塞主线程。
 enum DebugLog {
     static let fileURL: URL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("gamebox-debug.log")
 
+    private static let queue = DispatchQueue(label: "gamebox.debuglog", qos: .utility)
+    private static var buffer = ""
+    private static var flushScheduled = false
+
     static func write(_ message: String) {
-        let line = "[\(Date())] \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
+        queue.async {
+            buffer += "[\(Date())] \(message)\n"
+            if buffer.utf8.count >= 64 * 1024 {
+                flush()
+            } else if !flushScheduled {
+                flushScheduled = true
+                queue.asyncAfter(deadline: .now() + 0.5) {
+                    flushScheduled = false
+                    flush()
+                }
+            }
+        }
+    }
+
+    private static func flush() {
+        guard !buffer.isEmpty else { return }
+        let data = Data(buffer.utf8)
+        buffer = ""
         if let handle = try? FileHandle(forWritingTo: fileURL) {
             handle.seekToEndOfFile()
             try? handle.write(contentsOf: data)
@@ -312,6 +333,8 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        private var terminationReloads = 0
+
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             guard message.name == "gblog" else { return }
@@ -323,10 +346,12 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            terminationReloads = 0
             DebugLog.write("nav commit")
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            terminationReloads = 0
             DebugLog.write("nav finish url=\(webView.url?.absoluteString ?? "nil")")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                 let js = "var d=document.getElementById('gbdiag'); var c=document.getElementById('gameCanvas'); 'title=' + document.title + ' ; diag=' + (d ? d.textContent.split('\\n').join(' | ') : 'none') + ' ; canvas=' + (c ? c.width + 'x' + c.height + ' style ' + c.style.width + 'x' + c.style.height : 'none') + ' ; body=' + (document.body ? document.body.innerText.slice(0,200) : 'nobody');"
@@ -345,7 +370,15 @@ struct WebView: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            DebugLog.write("webContentProcessDidTerminate")
+            DebugLog.write("webContentProcessDidTerminate reloads=\(terminationReloads)")
+            guard terminationReloads < 3 else {
+                DebugLog.write("webContentProcessDidTerminate giving up")
+                return
+            }
+            terminationReloads += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                webView.reload()
+            }
         }
     }
 }

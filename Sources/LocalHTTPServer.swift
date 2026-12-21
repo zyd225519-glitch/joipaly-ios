@@ -173,30 +173,34 @@ final class LocalHTTPServer {
             fileURL = target.appendingPathComponent("index.html")
         }
 
-        guard let data = try? Data(contentsOf: fileURL) else {
+        let fileAttrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        guard let fileSize = (fileAttrs?[.size] as? NSNumber)?.intValue else {
             send(conn, status: "404 Not Found", headers: ["Content-Type": "text/plain"],
                  body: Data("Not Found".utf8), headOnly: method == "HEAD")
             return
         }
-
+        let total = max(0, fileSize)
         let mime = contentType(for: fileURL.pathExtension.lowercased())
-        var status = "200 OK"
-        var extra: [String: String] = [:]
-        var body = data
 
-        // Range 支持（音频/视频拖动、wasm 流式读取会用到）
+        // Range 支持（音频/视频拖动、wasm 流式读取会用到）。
+        // Large files are streamed in chunks instead of being loaded fully into RAM.
+        var streamRange: Range<Int>? = nil
+        var status = "200 OK"
         if let rangeLine = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
             let value = String(rangeLine.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces)
-            if let parsed = parseRange(value, total: data.count) {
-                body = data.subdata(in: parsed.lowerBound..<parsed.upperBound)
+            if let parsed = parseRange(value, total: total) {
+                streamRange = parsed
                 status = "206 Partial Content"
-                extra["Content-Range"] = "bytes \(parsed.lowerBound)-\(parsed.upperBound - 1)/\(data.count)"
             }
         }
-
-        var headers = extra
-        headers["Content-Type"] = mime
-        send(conn, status: status, headers: headers, body: body, headOnly: method == "HEAD")
+        let range = streamRange ?? 0..<total
+        sendFile(conn,
+                 fileURL: fileURL,
+                 status: status,
+                 mime: mime,
+                 range: range,
+                 total: total,
+                 headOnly: method == "HEAD")
     }
 
     private func parseRange(_ value: String, total: Int) -> Range<Int>? {
@@ -289,6 +293,75 @@ final class LocalHTTPServer {
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir)
         return try? JSONSerialization.data(withJSONObject: ["exists": exists, "isDir": exists && isDir.boolValue])
+    }
+
+    /// Stream a static file in bounded chunks so a large audio/image/video never
+    /// lives fully in GameBox's own RAM. Range requests serve only the requested
+    /// bytes (used heavily by WKWebView media playback).
+    private func sendFile(_ conn: NWConnection,
+                          fileURL: URL,
+                          status: String,
+                          mime: String,
+                          range: Range<Int>,
+                          total: Int,
+                          headOnly: Bool) {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            send(conn, status: "500 Internal Server Error",
+                 headers: ["Content-Type": "text/plain"],
+                 body: Data("Internal Server Error".utf8), headOnly: false)
+            return
+        }
+
+        let bodyLength = max(0, range.upperBound - range.lowerBound)
+        var head = "HTTP/1.1 \(status)\r\n"
+        head += "Content-Length: \(bodyLength)\r\n"
+        head += "Accept-Ranges: bytes\r\n"
+        head += "Cache-Control: no-cache\r\n"
+        head += "Connection: close\r\n"
+        head += "Content-Type: \(mime)\r\n"
+        if status == "206 Partial Content" {
+            let end = max(range.lowerBound, range.upperBound - 1)
+            head += "Content-Range: bytes \(range.lowerBound)-\(end)/\(total)\r\n"
+        }
+        head += "\r\n"
+        let headData = Data(head.utf8)
+
+        if headOnly {
+            try? handle.close()
+            conn.send(content: headData, completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+
+        var offset = range.lowerBound
+        var remaining = bodyLength
+        let chunkSize = 256 * 1024
+
+        func sendNextChunk() {
+            if remaining <= 0 {
+                try? handle.close()
+                conn.cancel()
+                return
+            }
+            let want = min(chunkSize, remaining)
+            do {
+                try handle.seek(toFileOffset: UInt64(offset))
+            } catch {
+                try? handle.close()
+                conn.cancel()
+                return
+            }
+            let data = handle.readData(ofLength: want)
+            if data.isEmpty {
+                try? handle.close()
+                conn.cancel()
+                return
+            }
+            offset += data.count
+            remaining -= data.count
+            conn.send(content: data, completion: .contentProcessed { _ in sendNextChunk() })
+        }
+
+        conn.send(content: headData, completion: .contentProcessed { _ in sendNextChunk() })
     }
 
     private func send(_ conn: NWConnection, status: String, headers: [String: String], body: Data, headOnly: Bool) {
