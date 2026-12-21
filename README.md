@@ -90,6 +90,13 @@ ModManager.loadMods(mods)
 - 快照存在 `localStorage`，空间不够时回退到 `IndexedDB`；正常退出游戏或全新启动游戏时会清理，不会把旧进度误当新游戏恢复
 - 其它 HTML5/Tyrano 游戏没有统一的存档接口，暂时只做后台音频暂停
 
+## 音频兼容（v0.2.11）
+
+- RPG Maker 在手机 UA 下会按 `.m4a` / `.rpgmvm` 找音频，但很多 PC 包只带 `.ogg` / `.rpgmvo`
+- GameBox 本地服务器在请求文件不存在时会尝试等价音频扩展回退（如 `.rpgmvm` → `.rpgmvo`、`.m4a` → `.ogg`），让 WebAudio 仍能加载并解密
+- GameBox 启动时把 AVAudioSession 设为 `.playback`（可混音），静音拨片开启时游戏声音仍可播放
+- 音频会话和回退只作用于播放器页面，不改动游戏目录里的原始文件
+
 ## 使用
 
 1. 把游戏打包成 zip（或直接选 apk，APK 本质是 zip，解压后自动找 `www/` 或 `assets/www/`）。

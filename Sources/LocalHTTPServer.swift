@@ -173,6 +173,14 @@ final class LocalHTTPServer {
             fileURL = target.appendingPathComponent("index.html")
         }
 
+        // PC-built RPG Maker games often ship only encrypted Ogg (.rpgmvo), while
+        // the mobile code path asks for .m4a/.rpgmvm. Serve the existing variant so
+        // audio still loads via WebAudio (and Safari 18.4+ can decode Ogg Vorbis).
+        if !FileManager.default.fileExists(atPath: fileURL.path),
+           let fallback = audioFallbackURL(for: fileURL) {
+            fileURL = fallback
+        }
+
         let fileAttrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         guard let fileSize = (fileAttrs?[.size] as? NSNumber)?.intValue else {
             send(conn, status: "404 Not Found", headers: ["Content-Type": "text/plain"],
@@ -201,6 +209,33 @@ final class LocalHTTPServer {
                  range: range,
                  total: total,
                  headOnly: method == "HEAD")
+    }
+
+    /// Fallback between equivalent audio encodings/extensions when the exact file
+    /// requested by the game's mobile code path does not exist.
+    private func audioFallbackURL(for url: URL) -> URL? {
+        let ext = url.pathExtension.lowercased()
+        let candidates: [String]
+        switch ext {
+        case "m4a":
+            candidates = ["ogg", "mp3"]
+        case "ogg":
+            candidates = ["m4a"]
+        case "rpgmvm":
+            candidates = ["rpgmvo"]
+        case "rpgmvo":
+            candidates = ["rpgmvm"]
+        default:
+            return nil
+        }
+        let base = url.deletingPathExtension()
+        for candidate in candidates {
+            let alternative = base.appendingPathExtension(candidate)
+            if FileManager.default.fileExists(atPath: alternative.path) {
+                return alternative
+            }
+        }
+        return nil
     }
 
     private func parseRange(_ value: String, total: Int) -> Range<Int>? {
