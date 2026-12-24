@@ -113,6 +113,8 @@ ModManager.loadMods(mods)
 - 进入后台时执行较轻的同类清理，使用 `org.WebKit.memoryWarning`
 - v0.3.6 起，游戏前台运行时每 20 秒主动发送一次 `org.WebKit.lowMemory`，不再只依赖 iOS 内存警告通知（真机日志显示 WebContent 可能在未发出 App 级内存警告时直接被回收）
 - v0.3.7 改用常驻 `WebController` 内的 `Timer` 管理周期触发（SwiftUI `onReceive` 定时器在实际会话里未能触发），并记录 `periodic memory timer started/stopped`
+- v0.3.8 在周期触发中增加 GameBox 深度清理：启动后前 3 个周期（约 20/40/60 秒）执行 `ImageManager.clear()` + `Graphics.callGC()`，之后每 60 秒执行一次；用来覆盖真机上 40–50 秒就被 WebContent 回收、又收不到 App 内存警告的启动阶段
+- v0.3.8 给 RPG Maker MV/MZ 的 `Bitmap.load` 加全局并发限制：普通模式最多同时加载 4 张图片，低内存安全模式最多 2 张，降低标题/地图加载阶段的解码峰值；返回对象仍是原有异步 Bitmap，Mod 可继续用 `addLoadListener`
 - 日志会记录 `memory: trim image=... texture=...`、`memory warning: webkit pressure posted code=...`、`periodic memory pressure posted code=...`，以及带 GameBox 版本的 `player start`，便于验证效果
 - 这些措施只降低峰值、减少缓存滞留，不能改变 iOS 对 WebContent 的进程内存上限
 

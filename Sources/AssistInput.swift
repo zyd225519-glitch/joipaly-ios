@@ -234,6 +234,7 @@ enum AssistInput {
 final class WebController: ObservableObject, AssistInputSink {
     weak var webView: WKWebView?
     private var periodicMemoryTimer: Timer?
+    private var periodicMemoryTicks = 0
 
     func startPeriodicMemoryPressure() {
         DispatchQueue.main.async { [weak self] in
@@ -241,9 +242,18 @@ final class WebController: ObservableObject, AssistInputSink {
             let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
                 guard let self = self, self.webView != nil else { return }
                 let code = gb_webkit_memory_pressure(1)
+                self.periodicMemoryTicks += 1
                 DebugLog.write("periodic memory pressure posted code=\(code)")
+                // First three ticks cover the title/load phase, where WebContent
+                // has been killed without an app memory warning; afterwards trim
+                // once a minute.
+                if self.periodicMemoryTicks <= 3 || self.periodicMemoryTicks % 3 == 0 {
+                    DebugLog.write("periodic deep trim tick=\(self.periodicMemoryTicks)")
+                    self.trimMemory()
+                }
             }
             self.periodicMemoryTimer = timer
+            self.periodicMemoryTicks = 0
             RunLoop.main.add(timer, forMode: .common)
             DebugLog.write("periodic memory timer started")
         }
@@ -257,6 +267,7 @@ final class WebController: ObservableObject, AssistInputSink {
             }
             self.periodicMemoryTimer?.invalidate()
             self.periodicMemoryTimer = nil
+            self.periodicMemoryTicks = 0
         }
     }
 
