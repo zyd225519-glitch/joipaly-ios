@@ -1,14 +1,13 @@
-name: build-ipa
+﻿name: build-ipa
 
-# 在 GitHub macOS runner 上生成 Xcode 工程并编译出未签名 IPA。
-# 产物在 Actions 的 artifact 里：GameBox.ipa
+# 鍦?GitHub macOS runner 涓婄敓鎴?Xcode 宸ョ▼骞剁紪璇戝嚭鏈鍚?IPA銆?# 浜х墿鍦?Actions 鐨?artifact 閲岋細GameBox.ipa
 on:
   push:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
@@ -197,3 +196,4 @@ jobs:
             dist/gb_modplay.log
             dist/gb_mod_debug.log
             dist/gb_sim_log.txt
+
