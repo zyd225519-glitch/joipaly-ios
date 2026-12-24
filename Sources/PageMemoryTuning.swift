@@ -25,18 +25,43 @@ enum PageMemoryTuning {
         return false;
       }
 
-      // Called from native when iOS reports memory pressure. Clearing ImageManager's
-      // cache only drops unreferenced bitmaps; images still held by the current scene
-      // stay alive and are reloaded lazily when requested again.
+      // Called from native when iOS reports memory pressure or the app enters the
+      // background. Use the engine's own APIs so active scene objects keep their
+      // bitmaps while only cached references and idle GPU textures are released.
       window.__gbTrimMemory = function () {
+        var imageCleared = false;
+        var textureGC = false;
         try {
-          if (window.ImageManager && ImageManager.cache &&
-              typeof ImageManager.cache.clear === 'function') {
-            ImageManager.cache.clear();
-            return true;
+          if (window.ImageManager) {
+            if (typeof ImageManager.clear === 'function') {
+              ImageManager.clear();
+              imageCleared = true;
+            } else if (ImageManager.cache &&
+                       typeof ImageManager.cache.clear === 'function') {
+              ImageManager.cache.clear();
+              imageCleared = true;
+            }
           }
         } catch (e) {}
-        return false;
+        try {
+          if (window.Graphics && typeof Graphics.callGC === 'function') {
+            Graphics.callGC();
+            textureGC = true;
+          } else if (window.Graphics && Graphics._renderer &&
+                     Graphics._renderer.textureGC &&
+                     typeof Graphics._renderer.textureGC.run === 'function') {
+            Graphics._renderer.textureGC.run();
+            textureGC = true;
+          }
+        } catch (e) {}
+        try {
+          if (window.webkit && window.webkit.messageHandlers &&
+              window.webkit.messageHandlers.gblog) {
+            window.webkit.messageHandlers.gblog.postMessage(
+              'memory: trim image=' + imageCleared + ' texture=' + textureGC);
+          }
+        } catch (e) {}
+        return imageCleared || textureGC;
       };
 
       var ttlTimer = setInterval(function () {

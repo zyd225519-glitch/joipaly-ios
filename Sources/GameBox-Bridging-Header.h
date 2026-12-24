@@ -6,4 +6,8 @@
 void gb_sdl_emit_key(int down, int code, int shift, int ctrl, int alt);
 void gb_sdl_emit_text(const char *text);
 
+int gb_webkit_memory_pressure(int deep);
+void gb_webkit_trim_caches(id webView, id processPool, int clearBackForward);
+void gb_host_release_memory(void);
+
 #endif

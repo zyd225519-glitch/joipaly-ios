@@ -100,6 +100,21 @@ ModManager.loadMods(mods)
 - 监听 iOS 内存警告并清空 RPG Maker 图片缓存；进入后台时也清理一次未引用位图，降低 WebContent 内存压力
 - 其它 HTML5/Tyrano 游戏没有统一的存档接口，只做后台音频暂停和通用内存调优
 
+## 运行时内存优化（v0.3.5）
+
+不跳过任何 Mod，也不修改游戏资源或画质，只优化 GameBox 持有的缓存生命周期：
+
+- 收到 iOS 内存警告时：
+  - 调用 `ImageManager.clear()` 清空 RPG Maker 图片缓存
+  - 调用引擎自身的 `Graphics.callGC()` / `textureGC.run()` 触发纹理回收
+  - 发送 WebKit `org.WebKit.lowMemory` Darwin 通知，触发 WebContent 的 `MemoryPressureHandler`
+  - 通过 WKWebView/WKProcessPool 私有 selector 清理 BFCache、WebProcess 缓存并请求 JS 对象回收
+  - 释放 GameBox 宿主的 `NSURLCache` 并调用 `malloc_zone_pressure_relief`
+- 进入后台时执行较轻的同类清理，使用 `org.WebKit.memoryWarning`
+- 所有私有 selector 都先用 `respondsToSelector:` 守卫；系统没有实现时自动降级为无操作
+- 日志会记录 `memory: trim image=... texture=...` 和 `memory warning: webkit pressure posted code=...`，便于验证效果
+- 这些措施只降低峰值、减少缓存滞留，不能改变 iOS 对 WebContent 的进程内存上限
+
 ## 历史快照（v0.3.4）
 
 - 仅对 RPG Maker MV/MZ 启用

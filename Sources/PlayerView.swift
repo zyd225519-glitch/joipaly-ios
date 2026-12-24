@@ -43,6 +43,12 @@ struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             DebugLog.write("memory warning: trimming image cache")
             webController.trimMemory()
+            let pressureCode = gb_webkit_memory_pressure(1)
+            if let webView = webController.webView {
+                gb_webkit_trim_caches(webView, webView.configuration.processPool, 1)
+            }
+            gb_host_release_memory()
+            DebugLog.write("memory warning: webkit pressure posted code=\(pressureCode)")
         }
         .onAppear { startServer() }
         .onDisappear {
@@ -69,6 +75,12 @@ struct PlayerView: View {
             // Drop unreferenced decoded images before iOS has to reclaim the
             // WebContent process. No game-state snapshot is taken or restored.
             webController.trimMemory()
+            let pressureCode = gb_webkit_memory_pressure(0)
+            if let webView = webController.webView {
+                gb_webkit_trim_caches(webView, webView.configuration.processPool, 1)
+            }
+            gb_host_release_memory()
+            DebugLog.write("background: webkit pressure posted code=\(pressureCode)")
         @unknown default:
             break
         }
