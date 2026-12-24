@@ -17,7 +17,6 @@ struct PlayerView: View {
     @State private var rotated = false
     @StateObject private var webController = WebController()
     @ObservedObject private var appSettings = AppSettings.shared
-    private let memoryPressureTimer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
 
     private var supportsSnapshotHistory: Bool {
         game.engine == "rpgmv" || game.engine == "rpgmz"
@@ -51,16 +50,15 @@ struct PlayerView: View {
             gb_host_release_memory()
             DebugLog.write("memory warning: webkit pressure posted code=\(pressureCode)")
         }
-        .onReceive(memoryPressureTimer) { _ in
-            handlePeriodicMemoryPressure()
-        }
         .onAppear {
             DebugLog.write("player start \(game.name) engine=\(game.engine) GameBox=\(AppInfo.versionLine)")
+            webController.startPeriodicMemoryPressure()
             startServer()
         }
         .onDisappear {
             webController.releaseAll()
             webController.setPaused(true)
+            webController.stopPeriodicMemoryPressure()
             server?.stop()
             server = nil
             if rotated {
@@ -69,25 +67,19 @@ struct PlayerView: View {
         }
     }
 
-    private func handlePeriodicMemoryPressure() {
-        guard scenePhase == .active, webController.webView != nil else { return }
-        // iOS can kill WebContent by per-process-limit without delivering an
-        // app-level memory warning first. Ask WebKit to release memory while the
-        // game is healthy instead of waiting for that warning.
-        let code = gb_webkit_memory_pressure(1)
-        DebugLog.write("periodic memory pressure posted code=\(code)")
-    }
-
     private func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
             webController.setPaused(false)
+            webController.startPeriodicMemoryPressure()
         case .inactive:
             webController.releaseAll()
             webController.setPaused(true)
+            webController.stopPeriodicMemoryPressure()
         case .background:
             webController.releaseAll()
             webController.setPaused(true)
+            webController.stopPeriodicMemoryPressure()
             // Drop unreferenced decoded images before iOS has to reclaim the
             // WebContent process. No game-state snapshot is taken or restored.
             webController.trimMemory()

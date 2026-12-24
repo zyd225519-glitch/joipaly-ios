@@ -112,6 +112,7 @@ ModManager.loadMods(mods)
   - 释放 GameBox 宿主的 `NSURLCache` 并调用 `malloc_zone_pressure_relief`
 - 进入后台时执行较轻的同类清理，使用 `org.WebKit.memoryWarning`
 - v0.3.6 起，游戏前台运行时每 20 秒主动发送一次 `org.WebKit.lowMemory`，不再只依赖 iOS 内存警告通知（真机日志显示 WebContent 可能在未发出 App 级内存警告时直接被回收）
+- v0.3.7 改用常驻 `WebController` 内的 `Timer` 管理周期触发（SwiftUI `onReceive` 定时器在实际会话里未能触发），并记录 `periodic memory timer started/stopped`
 - 日志会记录 `memory: trim image=... texture=...`、`memory warning: webkit pressure posted code=...`、`periodic memory pressure posted code=...`，以及带 GameBox 版本的 `player start`，便于验证效果
 - 这些措施只降低峰值、减少缓存滞留，不能改变 iOS 对 WebContent 的进程内存上限
 

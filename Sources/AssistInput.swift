@@ -233,6 +233,32 @@ enum AssistInput {
 /// Bridges SwiftUI assist controls to the WKWebView.
 final class WebController: ObservableObject, AssistInputSink {
     weak var webView: WKWebView?
+    private var periodicMemoryTimer: Timer?
+
+    func startPeriodicMemoryPressure() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.periodicMemoryTimer == nil else { return }
+            let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+                guard let self = self, self.webView != nil else { return }
+                let code = gb_webkit_memory_pressure(1)
+                DebugLog.write("periodic memory pressure posted code=\(code)")
+            }
+            self.periodicMemoryTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            DebugLog.write("periodic memory timer started")
+        }
+    }
+
+    func stopPeriodicMemoryPressure() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.periodicMemoryTimer != nil {
+                DebugLog.write("periodic memory timer stopped")
+            }
+            self.periodicMemoryTimer?.invalidate()
+            self.periodicMemoryTimer = nil
+        }
+    }
 
     func keyDown(_ code: Int) {
         run("window.__gbKeyDown && window.__gbKeyDown(\(code));")
