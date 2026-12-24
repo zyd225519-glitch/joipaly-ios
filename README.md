@@ -111,8 +111,8 @@ ModManager.loadMods(mods)
   - 通过 WKWebView/WKProcessPool 私有 selector 清理 BFCache、WebProcess 缓存并请求 JS 对象回收
   - 释放 GameBox 宿主的 `NSURLCache` 并调用 `malloc_zone_pressure_relief`
 - 进入后台时执行较轻的同类清理，使用 `org.WebKit.memoryWarning`
-- 所有私有 selector 都先用 `respondsToSelector:` 守卫；系统没有实现时自动降级为无操作
-- 日志会记录 `memory: trim image=... texture=...` 和 `memory warning: webkit pressure posted code=...`，便于验证效果
+- v0.3.6 起，游戏前台运行时每 20 秒主动发送一次 `org.WebKit.lowMemory`，不再只依赖 iOS 内存警告通知（真机日志显示 WebContent 可能在未发出 App 级内存警告时直接被回收）
+- 日志会记录 `memory: trim image=... texture=...`、`memory warning: webkit pressure posted code=...`、`periodic memory pressure posted code=...`，以及带 GameBox 版本的 `player start`，便于验证效果
 - 这些措施只降低峰值、减少缓存滞留，不能改变 iOS 对 WebContent 的进程内存上限
 
 ## 历史快照（v0.3.4）
