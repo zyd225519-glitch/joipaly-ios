@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import WebKit
+import Combine
 
 /// 全屏游戏播放器：本地 HTTP 服务 + WKWebView。
 /// 本地服务让页面处于 http 源：XHR/fetch、wasm、localStorage/IndexedDB 都正常工作。
@@ -16,10 +17,6 @@ struct PlayerView: View {
     @State private var rotated = false
     @StateObject private var webController = WebController()
     @ObservedObject private var appSettings = AppSettings.shared
-
-    private var usesRpgSaveResume: Bool {
-        game.engine == "rpgmv" || game.engine == "rpgmz"
-    }
 
     var body: some View {
         ZStack {
@@ -38,11 +35,14 @@ struct PlayerView: View {
         .onChange(of: scenePhase) { phase in
             handleScenePhase(phase)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            DebugLog.write("memory warning: trimming image cache")
+            webController.trimMemory()
+        }
         .onAppear { startServer() }
         .onDisappear {
             webController.releaseAll()
             webController.setPaused(true)
-            webController.clearBackgroundSnapshot()
             server?.stop()
             server = nil
             if rotated {
@@ -55,10 +55,15 @@ struct PlayerView: View {
         switch phase {
         case .active:
             webController.setPaused(false)
-        case .inactive, .background:
+        case .inactive:
             webController.releaseAll()
             webController.setPaused(true)
-            webController.takeBackgroundSnapshot()
+        case .background:
+            webController.releaseAll()
+            webController.setPaused(true)
+            // Drop unreferenced decoded images before iOS has to reclaim the
+            // WebContent process. No game-state snapshot is taken or restored.
+            webController.trimMemory()
         @unknown default:
             break
         }
@@ -66,14 +71,13 @@ struct PlayerView: View {
 
     private func exitGame() {
         webController.releaseAll()
-        webController.clearBackgroundSnapshot()
         dismiss()
     }
 
     @ViewBuilder
     private var gameContent: some View {
         if let url {
-            WebView(url: url, controller: webController, enableResume: usesRpgSaveResume,
+            WebView(url: url, controller: webController,
                     lowMemoryMode: appSettings.lowMemoryMode)
                 .ignoresSafeArea()
         } else if let errorText {
@@ -220,11 +224,10 @@ enum DebugLog {
 struct WebView: UIViewRepresentable {
     let url: URL
     let controller: WebController
-    let enableResume: Bool
     let lowMemoryMode: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(enableResume: enableResume)
+        Coordinator()
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -238,6 +241,18 @@ struct WebView: UIViewRepresentable {
                                  injectionTime: .atDocumentStart,
                                  forMainFrameOnly: true)
         contentController.addUserScript(flags)
+        // Automatic snapshot restore is intentionally retired: reload to the title
+        // screen and let the game load its real save slot instead. Remove any old
+        // snapshot left behind by earlier GameBox versions.
+        let staleSnapshotCleanup = WKUserScript(
+            source: "try{localStorage.removeItem('__gamebox_bg_snapshot_v1');}catch(e){}try{indexedDB.deleteDatabase('__gamebox_bg_resume_v1');}catch(e){}",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true)
+        contentController.addUserScript(staleSnapshotCleanup)
+        let memoryTuning = WKUserScript(source: PageMemoryTuning.source,
+                                        injectionTime: .atDocumentStart,
+                                        forMainFrameOnly: true)
+        contentController.addUserScript(memoryTuning)
         contentController.add(context.coordinator, name: "gblog")
         let script = WKUserScript(source: NWShims.source,
                                   injectionTime: .atDocumentStart,
@@ -255,12 +270,6 @@ struct WebView: UIViewRepresentable {
                                      injectionTime: .atDocumentStart,
                                      forMainFrameOnly: true)
         contentController.addUserScript(lifecycle)
-        if enableResume {
-            let resume = WKUserScript(source: PageResume.source,
-                                      injectionTime: .atDocumentStart,
-                                      forMainFrameOnly: true)
-            contentController.addUserScript(resume)
-        }
         config.userContentController = contentController
 
         let web = WKWebView(frame: .zero, configuration: config)
@@ -279,14 +288,7 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        private let enableResume: Bool
         private var terminationReloads = 0
-        private var isRecoveryReload = false
-
-        init(enableResume: Bool) {
-            self.enableResume = enableResume
-            super.init()
-        }
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
@@ -299,23 +301,10 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-            if enableResume && isRecoveryReload {
-                webView.evaluateJavaScript("window.__gbAllowResume = true;", completionHandler: nil)
-            }
             DebugLog.write("nav commit")
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if enableResume {
-                if isRecoveryReload {
-                    webView.evaluateJavaScript("window.__gbAllowResume = true;", completionHandler: nil)
-                    isRecoveryReload = false
-                } else {
-                    // Fresh game launch / ordinary navigation: discard any stale
-                    // resume snapshot instead of surprisingly restoring an old state.
-                    webView.evaluateJavaScript("window.__gbClearBackgroundSnapshot && window.__gbClearBackgroundSnapshot();", completionHandler: nil)
-                }
-            }
             terminationReloads = 0
             DebugLog.write("nav finish url=\(webView.url?.absoluteString ?? "nil")")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
@@ -335,13 +324,12 @@ struct WebView: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            DebugLog.write("webContentProcessDidTerminate reloads=\(terminationReloads)")
             guard terminationReloads < 3 else {
                 DebugLog.write("webContentProcessDidTerminate giving up")
                 return
             }
             terminationReloads += 1
-            isRecoveryReload = true
+            DebugLog.write("webContentProcessDidTerminate reloads=\(terminationReloads); reloading to title without snapshot restore")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 webView.reload()
             }

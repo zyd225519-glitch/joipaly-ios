@@ -8,6 +8,11 @@ import Foundation
 /// GameBox is backgrounded, then after a recovery reload restores the snapshot
 /// and jumps straight back into Scene_Map.
 ///
+/// Legacy implementation, not injected by PlayerView since 0.3.3.
+/// Automatic snapshot restore was retired for save safety: injecting a
+/// SaveContents snapshot into a running modded game can desynchronise plugin
+/// state and damage real saves. Kept for reference only.
+///
 /// The restore is gated by `window.__gbAllowResume`, which native code only sets
 /// for a WebContent-termination reload. A fresh game launch clears stale snapshots
 /// instead of restoring them.

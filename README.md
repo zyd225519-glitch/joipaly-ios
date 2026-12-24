@@ -90,15 +90,15 @@ ModManager.loadMods(mods)
 - `AssistOverlayHost`：SwiftUI 页面内嵌的完整辅助层（HTML5 使用）
 - `NativeAssistOverlayController`：给原生/UIKit 画面上的分体式辅助层（Ren'Py 使用，空白区域触摸可穿透）
 
-## 后台恢复（v0.2.10 / v0.2.12）
+## 后台与内存（v0.3.3：自动快照恢复停用）
 
 - 切到后台时暂停 WebAudio/HTML 媒体，避免后台继续发声
-- RPG Maker MV/MZ 游戏在切后台时会通过引擎自己的 `DataManager.makeSaveContents` 拍一份临时进度快照
-- v0.2.12 起，在游戏中每 20 秒自动拍一次恢复快照，因此前台 WebContent 进程被系统回收后也能恢复到最近的地图进度，而不是回到标题
-- 如果 iOS 在后台杀掉了 WKWebView 的 WebContent 进程，回到 GameBox 后自动重载页面并用该快照恢复到地图
-- 快照存在 `localStorage`，空间不够时回退到 `IndexedDB`；正常退出游戏或全新启动游戏时会清理，不会把旧进度误当新游戏恢复
-- 对 Karryn 这类使用 CacheMap 的游戏，会把图片缓存默认 TTL 从 200 秒降到 60 秒，更早释放未使用的位图，降低 WebContent 内存压力
-- 其它 HTML5/Tyrano 游戏没有统一的存档接口，暂时只做后台音频暂停
+- **自动进度快照恢复已经从运行时移除**：旧版本的 `DataManager.makeSaveContents` 快照会通过 `extractSaveContents` 直接注入运行中的游戏；当 Mod 或插件在 SaveContents 之外维护状态时，恢复后的状态可能和真实存档不一致，继续存档有损坏风险
+- WebContent 被系统回收后，GameBox 仍会自动重新加载页面，但只回到游戏标题界面，由游戏自己的存档槽读取真实存档，不再自动恢复到地图
+- 页面启动时会清理旧版本遗留的 `__gamebox_bg_snapshot_v1`（localStorage）和 `__gamebox_bg_resume_v1`（IndexedDB）快照
+- 保留图片缓存 TTL 调优：普通模式 60 秒、低内存安全模式 30 秒
+- 监听 iOS 内存警告并清空 RPG Maker 图片缓存；进入后台时也清理一次未引用位图，降低 WebContent 内存压力
+- 其它 HTML5/Tyrano 游戏没有统一的存档接口，只做后台音频暂停和通用内存调优
 
 ## 音频兼容（v0.2.11）
 

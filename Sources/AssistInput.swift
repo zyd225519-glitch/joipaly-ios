@@ -258,12 +258,8 @@ final class WebController: ObservableObject, AssistInputSink {
         run("window.__gbSetPaused && window.__gbSetPaused(\(paused ? "true" : "false"));")
     }
 
-    func takeBackgroundSnapshot() {
-        run("window.__gbTakeBackgroundSnapshot && window.__gbTakeBackgroundSnapshot();")
-    }
-
-    func clearBackgroundSnapshot() {
-        run("window.__gbClearBackgroundSnapshot && window.__gbClearBackgroundSnapshot();")
+    func trimMemory() {
+        run("window.__gbTrimMemory && window.__gbTrimMemory();")
     }
 
     private func jsonString(_ value: String) -> String {
