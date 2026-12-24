@@ -26,7 +26,7 @@ struct SettingsView: View {
                 }
 
                 Section("存档安全") {
-                    Text("WebContent 被系统回收时，GameBox 只重新加载到游戏标题，不自动注入进度快照。请从游戏自己的存档槽读取进度，避免 Mod 运行时状态与存档不一致。")
+                    Text("WebContent 被系统回收时只重新加载到游戏标题，不会自动读取快照。RPG Maker 游戏进入地图后每 60 秒在本地保存一份快照，最多 10 份；只有你在顶部点历史快照按钮并确认后才会重新加载游戏并恢复。加载后建议使用游戏自身存档。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

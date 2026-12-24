@@ -262,6 +262,28 @@ final class WebController: ObservableObject, AssistInputSink {
         run("window.__gbTrimMemory && window.__gbTrimMemory();")
     }
 
+    func listSnapshots(completion: @escaping ([AssistSnapshotInfo]) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let webView = self?.webView else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            webView.evaluateJavaScript("JSON.stringify(window.__gbSnapshotList ? window.__gbSnapshotList() : [])") { result, _ in
+                var list: [AssistSnapshotInfo] = []
+                if let json = result as? String,
+                   let data = json.data(using: .utf8),
+                   let decoded = try? JSONDecoder().decode([AssistSnapshotInfo].self, from: data) {
+                    list = decoded
+                }
+                DispatchQueue.main.async { completion(list) }
+            }
+        }
+    }
+
+    func loadSnapshot(id: String) {
+        run("window.__gbScheduleSnapshotLoad && window.__gbScheduleSnapshotLoad(\(jsonString(id)));")
+    }
+
     private func jsonString(_ value: String) -> String {
         if let data = try? JSONEncoder().encode(value), let json = String(data: data, encoding: .utf8) {
             return json

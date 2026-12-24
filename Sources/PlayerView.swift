@@ -18,6 +18,10 @@ struct PlayerView: View {
     @StateObject private var webController = WebController()
     @ObservedObject private var appSettings = AppSettings.shared
 
+    private var supportsSnapshotHistory: Bool {
+        game.engine == "rpgmv" || game.engine == "rpgmz"
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -28,6 +32,7 @@ struct PlayerView: View {
             AssistOverlayHost(store: store,
                               game: game,
                               controller: webController,
+                              snapshotController: webController,
                               isLoaded: url != nil,
                               onExit: { exitGame() },
                               onRotate: { rotateToLandscape() })
@@ -78,7 +83,8 @@ struct PlayerView: View {
     private var gameContent: some View {
         if let url {
             WebView(url: url, controller: webController,
-                    lowMemoryMode: appSettings.lowMemoryMode)
+                    lowMemoryMode: appSettings.lowMemoryMode,
+                    enableSnapshotHistory: supportsSnapshotHistory)
                 .ignoresSafeArea()
         } else if let errorText {
             VStack(spacing: 12) {
@@ -225,6 +231,7 @@ struct WebView: UIViewRepresentable {
     let url: URL
     let controller: WebController
     let lowMemoryMode: Bool
+    let enableSnapshotHistory: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -253,6 +260,12 @@ struct WebView: UIViewRepresentable {
                                         injectionTime: .atDocumentStart,
                                         forMainFrameOnly: true)
         contentController.addUserScript(memoryTuning)
+        if enableSnapshotHistory {
+            let history = WKUserScript(source: PageSnapshotHistory.source,
+                                       injectionTime: .atDocumentStart,
+                                       forMainFrameOnly: true)
+            contentController.addUserScript(history)
+        }
         contentController.add(context.coordinator, name: "gblog")
         let script = WKUserScript(source: NWShims.source,
                                   injectionTime: .atDocumentStart,

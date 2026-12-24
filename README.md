@@ -90,15 +90,25 @@ ModManager.loadMods(mods)
 - `AssistOverlayHost`：SwiftUI 页面内嵌的完整辅助层（HTML5 使用）
 - `NativeAssistOverlayController`：给原生/UIKit 画面上的分体式辅助层（Ren'Py 使用，空白区域触摸可穿透）
 
-## 后台与内存（v0.3.3：自动快照恢复停用）
+## 后台与内存（v0.3.3 / v0.3.4）
 
 - 切到后台时暂停 WebAudio/HTML 媒体，避免后台继续发声
-- **自动进度快照恢复已经从运行时移除**：旧版本的 `DataManager.makeSaveContents` 快照会通过 `extractSaveContents` 直接注入运行中的游戏；当 Mod 或插件在 SaveContents 之外维护状态时，恢复后的状态可能和真实存档不一致，继续存档有损坏风险
-- WebContent 被系统回收后，GameBox 仍会自动重新加载页面，但只回到游戏标题界面，由游戏自己的存档槽读取真实存档，不再自动恢复到地图
-- 页面启动时会清理旧版本遗留的 `__gamebox_bg_snapshot_v1`（localStorage）和 `__gamebox_bg_resume_v1`（IndexedDB）快照
+- **自动进度快照恢复已经从运行时移除**：旧版本会在崩溃或后台回收后用 `DataManager.makeSaveContents` 的快照自动回到地图；这种自动注入在 Mod 或插件在 SaveContents 之外维护状态时容易和真实存档不一致，已停用
+- WebContent 被系统回收后，GameBox 仍会自动重新加载页面，但只回到游戏标题界面，由游戏自己的存档槽读取真实存档，不自动读取任何快照
+- 页面启动时会清理旧版本遗留的 `__gamebox_bg_snapshot_v1`（localStorage）和 `__gamebox_bg_resume_v1`（IndexedDB）自动恢复快照
 - 保留图片缓存 TTL 调优：普通模式 60 秒、低内存安全模式 30 秒
 - 监听 iOS 内存警告并清空 RPG Maker 图片缓存；进入后台时也清理一次未引用位图，降低 WebContent 内存压力
 - 其它 HTML5/Tyrano 游戏没有统一的存档接口，只做后台音频暂停和通用内存调优
+
+## 历史快照（v0.3.4）
+
+- 仅对 RPG Maker MV/MZ 启用
+- 进入地图后每 60 秒用 `DataManager.makeSaveContents` 拍一份快照，最多保留最近 10 份（约最近 10 分钟）
+- 快照数据存在该游戏源的 IndexedDB（`__gamebox_snapshot_history_v1`），轻量索引存在 localStorage（`__gamebox_snapshot_index_v1`）
+- 顶部中央箭头按钮旁新增历史快照按钮；点击打开列表，可查看时间、地图、游玩时间、大小
+- 选择“读取”会先弹确认，确认后写入待恢复 id 并**重新加载整个页面**，让 Mod 和引擎重新初始化，然后再应用该快照并跳回地图
+- 只有用户手动选择并确认才会恢复；闪退/WebContent 回收/重新打开 App 都不会自动使用历史快照
+- 历史快照不替代游戏自身存档；加载后如果需要保存，建议使用游戏自身的存档槽
 
 ## 音频兼容（v0.2.11）
 
