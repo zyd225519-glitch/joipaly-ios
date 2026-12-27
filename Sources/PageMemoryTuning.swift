@@ -27,67 +27,104 @@ enum PageMemoryTuning {
       // Bitmap API that scripts already listen to.
       var LOAD_LIMIT = window.__GAMEBOX_LOW_MEMORY__ ? 2 : 4;
       var loadQueue = [];
+      var queuedBitmaps = new WeakSet();
       var loadActive = [];
       var loadWatchTimer = null;
 
       function installBitmapLoadThrottle() {
-        if (!window.Bitmap || typeof Bitmap.load !== 'function') return false;
+        if (!window.Bitmap || typeof Bitmap.load !== 'function' || !window.Utils) return false;
         if (Bitmap.load.__gbThrottled) return true;
+        var engine = Utils.RPGMAKER_NAME;
+        var method = engine === 'MV' ? '_requestImage' : engine === 'MZ' ? '_startLoading' : null;
+        if (!method || typeof Bitmap.prototype[method] !== 'function') return false;
         var originalLoad = Bitmap.load;
+        var originalRequest = Bitmap.prototype[method];
+        var loadDepth = 0;
 
         function isDone(bitmap) {
           try {
-            return !!bitmap && typeof bitmap.isReady === 'function' &&
-              (bitmap.isReady() || bitmap.isError());
+            return bitmap.isReady() || bitmap.isError();
           } catch (e) {
             return true;
           }
         }
 
-        function pump() {
-          while (loadActive.length < LOAD_LIMIT && loadQueue.length) {
-            var bitmap = loadQueue.shift();
-            loadActive.push({ bitmap: bitmap, at: Date.now() });
-            try {
-              bitmap._requestImage(bitmap._url);
-            } catch (e) {
-              loadActive.pop();
-            }
-          }
-          if (!loadWatchTimer && (loadQueue.length || loadActive.length)) {
-            loadWatchTimer = setInterval(function () {
-              var now = Date.now();
-              loadActive = loadActive.filter(function (entry) {
-                return !(isDone(entry.bitmap) || now - entry.at > 15000);
-              });
-              if (loadQueue.length) {
-                pump();
-              } else if (!loadActive.length) {
-                clearInterval(loadWatchTimer);
-                loadWatchTimer = null;
-              }
-            }, 100);
+        function start(entry) {
+          queuedBitmaps.delete(entry.bitmap);
+          entry.at = Date.now();
+          loadActive.push(entry);
+          try {
+            originalRequest.apply(entry.bitmap, entry.args);
+          } catch (e) {
+            entry.bitmap._loadingState = 'error';
+            gbLog('image load failed: ' + String(e));
           }
         }
 
-        var wrapped = function (url) {
+        function pump() {
+          var now = Date.now();
+          loadActive = loadActive.filter(function (entry) {
+            if (isDone(entry.bitmap)) return false;
+            // Release a stalled slot so unrelated assets can still load.
+            if (now - entry.at > 30000) {
+              gbLog('image load slot timed out');
+              return false;
+            }
+            return true;
+          });
+          while (loadActive.length < LOAD_LIMIT && loadQueue.length) {
+            start(loadQueue.shift());
+          }
+          if (loadQueue.length || loadActive.length) {
+            if (!loadWatchTimer) loadWatchTimer = setInterval(pump, 50);
+          } else if (loadWatchTimer) {
+            clearInterval(loadWatchTimer);
+            loadWatchTimer = null;
+          }
+        }
+
+        Bitmap.prototype[method] = function () {
+          // Preserve native preload, decode and retry behavior. A queued bitmap
+          // looks in-flight to engine callers until its original request starts.
+          var bitmap = this;
+          if (queuedBitmaps.has(bitmap)) return;
+          if (!loadDepth || loadActive.some(function (entry) { return entry.bitmap === bitmap; })) {
+            return originalRequest.apply(this, arguments);
+          }
+          var args = Array.prototype.slice.call(arguments);
+          if (engine === 'MV') {
+            this._url = args[0];
+            this._loadingState = 'requesting';
+          } else {
+            this._loadingState = 'loading';
+          }
+          queuedBitmaps.add(this);
+          loadQueue.push({ bitmap: this, args: args });
+          pump();
+        };
+
+        if (engine === 'MV' && typeof Bitmap.prototype.decode === 'function') {
+          var originalDecode = Bitmap.prototype.decode;
+          Bitmap.prototype.decode = function () {
+            if (queuedBitmaps.has(this)) {
+              this._decodeAfterRequest = true;
+              return;
+            }
+            return originalDecode.apply(this, arguments);
+          };
+        }
+
+        var wrapped = function () {
+          loadDepth++;
           try {
-            var bitmap = Object.create(Bitmap.prototype);
-            bitmap._defer = true;
-            bitmap.initialize();
-            bitmap._decodeAfterRequest = true;
-            bitmap._url = url;
-            bitmap._loadingState = 'pending';
-            loadQueue.push(bitmap);
-            pump();
-            return bitmap;
-          } catch (e) {
-            return originalLoad.call(Bitmap, url);
+            return originalLoad.apply(this, arguments);
+          } finally {
+            loadDepth--;
           }
         };
         wrapped.__gbThrottled = true;
         Bitmap.load = wrapped;
-        gbLog('image load throttle limit=' + LOAD_LIMIT);
+        gbLog('image load throttle limit=' + LOAD_LIMIT + ' engine=' + engine);
         return true;
       }
 
@@ -116,13 +153,20 @@ enum PageMemoryTuning {
         var imageCleared = false;
         var textureGC = false;
         try {
-          if (window.ImageManager) {
-            if (typeof ImageManager.clear === 'function') {
-              ImageManager.clear();
-              imageCleared = true;
-            } else if (ImageManager.cache &&
-                       typeof ImageManager.cache.clear === 'function') {
-              ImageManager.cache.clear();
+          if (window.ImageManager && !loadQueue.length && !loadActive.length) {
+            // MV's eviction routine respects reserved and in-flight images.
+            // MZ's clear() destroys bitmaps still used by the current scene.
+            var cache = ImageManager._imageCache;
+            if (cache && typeof cache._truncateCache === 'function') {
+              var previous = window.ImageCache && ImageCache.limit;
+              if (typeof previous === 'number') {
+                ImageCache.limit = Math.min(previous, window.__GAMEBOX_LOW_MEMORY__ ? 2000000 : 4000000);
+              }
+              try {
+                cache._truncateCache();
+              } finally {
+                if (typeof previous === 'number') ImageCache.limit = previous;
+              }
               imageCleared = true;
             }
           }
@@ -131,11 +175,12 @@ enum PageMemoryTuning {
           if (window.Graphics && typeof Graphics.callGC === 'function') {
             Graphics.callGC();
             textureGC = true;
-          } else if (window.Graphics && Graphics._renderer &&
-                     Graphics._renderer.textureGC &&
-                     typeof Graphics._renderer.textureGC.run === 'function') {
-            Graphics._renderer.textureGC.run();
-            textureGC = true;
+          } else if (window.Graphics) {
+            var renderer = Graphics._renderer || (Graphics._app && Graphics._app.renderer);
+            if (renderer && renderer.textureGC && typeof renderer.textureGC.run === 'function') {
+              renderer.textureGC.run();
+              textureGC = true;
+            }
           }
         } catch (e) {}
         gbLog('trim image=' + imageCleared + ' texture=' + textureGC);

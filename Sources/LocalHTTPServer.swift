@@ -10,11 +10,12 @@ final class LocalHTTPServer {
     private let modCompat: Bool
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "gamebox.http")
-    private var reported = false
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var stopped = false
     private var fsManifestCache: Data?
 
     init(root: URL, port: UInt16, modCompat: Bool = false) {
-        self.root = root.standardizedFileURL
+        self.root = root.standardizedFileURL.resolvingSymlinksInPath()
         self.port = port
         self.modCompat = modCompat
     }
@@ -29,20 +30,18 @@ final class LocalHTTPServer {
             let l = try NWListener(using: params)
             self.listener = l
 
-            l.stateUpdateHandler = { [weak self] state in
+            l.stateUpdateHandler = { [weak self, weak l] state in
                 guard let self = self else { return }
                 switch state {
                 case .ready:
-                    if !self.reported {
-                        self.reported = true
-                        let url = URL(string: "http://127.0.0.1:\(self.port)/index.html")!
-                        completion(.success(url))
-                    }
+                    l?.stateUpdateHandler = nil
+                    let url = URL(string: "http://127.0.0.1:\(self.port)/index.html")!
+                    completion(.success(url))
                 case .failed(let error):
-                    if !self.reported {
-                        self.reported = true
-                        completion(.failure(error))
-                    }
+                    l?.stateUpdateHandler = nil
+                    completion(.failure(error))
+                case .cancelled:
+                    l?.stateUpdateHandler = nil
                 default:
                     break
                 }
@@ -59,18 +58,42 @@ final class LocalHTTPServer {
     func stop() {
         listener?.cancel()
         listener = nil
+        queue.async { [self] in
+            stopped = true
+            connections.values.forEach { $0.cancel() }
+            connections.removeAll()
+            fsManifestCache = nil
+        }
     }
 
     // MARK: - 连接处理
 
     private func handle(_ conn: NWConnection) {
+        guard !stopped else {
+            conn.cancel()
+            return
+        }
+        let id = ObjectIdentifier(conn)
+        connections[id] = conn
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            switch state {
+            case .failed, .cancelled:
+                conn?.cancel()
+                self?.connections.removeValue(forKey: id)
+            default:
+                break
+            }
+        }
         conn.start(queue: queue)
         receive(conn, buffer: Data())
     }
 
     private func receive(_ conn: NWConnection, buffer: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self = self else { return }
+            guard let self = self, !self.stopped else {
+                conn.cancel()
+                return
+            }
             var buf = buffer
             if let data = data { buf.append(data) }
 
@@ -110,9 +133,7 @@ final class LocalHTTPServer {
         var rel = decoded.hasPrefix("/") ? String(decoded.dropFirst()) : decoded
         if rel.isEmpty || rel.hasSuffix("/") { rel += "index.html" }
 
-        let target = root.appendingPathComponent(rel).standardizedFileURL
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard target.path == root.path || target.path.hasPrefix(rootPath) else {
+        guard let target = confinedURL(relPath: rel) else {
             send(conn, status: "403 Forbidden", headers: ["Content-Type": "text/plain"],
                  body: Data("Forbidden".utf8), headOnly: method == "HEAD")
             return
@@ -181,8 +202,15 @@ final class LocalHTTPServer {
             fileURL = fallback
         }
 
+        fileURL = fileURL.resolvingSymlinksInPath()
+        guard isConfined(fileURL) else {
+            send(conn, status: "403 Forbidden", headers: ["Content-Type": "text/plain"],
+                 body: Data("Forbidden".utf8), headOnly: method == "HEAD")
+            return
+        }
         let fileAttrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        guard let fileSize = (fileAttrs?[.size] as? NSNumber)?.intValue else {
+        guard (fileAttrs?[.type] as? FileAttributeType) == .typeRegular,
+              let fileSize = (fileAttrs?[.size] as? NSNumber)?.intValue else {
             send(conn, status: "404 Not Found", headers: ["Content-Type": "text/plain"],
                  body: Data("Not Found".utf8), headOnly: method == "HEAD")
             return
@@ -196,7 +224,13 @@ final class LocalHTTPServer {
         var status = "200 OK"
         if let rangeLine = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
             let value = String(rangeLine.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces)
-            if let parsed = parseRange(value, total: total) {
+            if value.lowercased().hasPrefix("bytes="), !value.contains(",") {
+                guard let parsed = parseRange(value, total: total) else {
+                    send(conn, status: "416 Range Not Satisfiable",
+                         headers: ["Content-Range": "bytes */\(total)"],
+                         body: Data(), headOnly: method == "HEAD")
+                    return
+                }
                 streamRange = parsed
                 status = "206 Partial Content"
             }
@@ -239,14 +273,21 @@ final class LocalHTTPServer {
     }
 
     private func parseRange(_ value: String, total: Int) -> Range<Int>? {
-        guard value.hasPrefix("bytes=") else { return nil }
+        guard total > 0, value.lowercased().hasPrefix("bytes=") else { return nil }
         let spec = value.dropFirst("bytes=".count)
-        let parts = spec.split(separator: "-")
-        guard let first = parts.first.map(String.init), let firstNum = Int(first) else { return nil }
-        let start = max(0, min(firstNum, total - 1))
-        var end = total - 1
-        if parts.count > 1, let e = Int(parts[1]) {
-            end = min(e, total - 1)
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty {
+            guard let suffix = Int(parts[1]), suffix > 0 else { return nil }
+            return (total - min(suffix, total))..<total
+        }
+        guard let start = Int(parts[0]), start >= 0, start < total else { return nil }
+        let end: Int
+        if parts[1].isEmpty {
+            end = total - 1
+        } else {
+            guard let requestedEnd = Int(parts[1]) else { return nil }
+            end = min(requestedEnd, total - 1)
         }
         guard start <= end else { return nil }
         return start..<(end + 1)
@@ -273,19 +314,19 @@ final class LocalHTTPServer {
 
     /// Flat list of every file under the web root, used by the browser Node fs shim
     /// for existsSync/readdirSync without one synchronous request per path.
-    /// subpathsOfDirectory returns paths relative to the root, avoiding /var vs
-    /// /private/var symlink prefixes that break string-prefix matching on iOS.
+    /// Use the resolved root and prefetched file metadata to avoid materializing
+    /// a second array of every directory path.
     private func fsManifestJSON() -> Data {
         if let cached = fsManifestCache { return cached }
-        let rootPath = root.path
+        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
         var files: [String] = []
-        if let subpaths = try? FileManager.default.subpathsOfDirectory(atPath: rootPath) {
-            for rel in subpaths {
-                let full = (rootPath as NSString).appendingPathComponent(rel)
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), !isDir.boolValue {
-                    files.append(rel)
-                }
+        if let entries = FileManager.default.enumerator(at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
+            for case let url as URL in entries {
+                guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      url.path.hasPrefix(rootPath) else { continue }
+                files.append(String(url.path.dropFirst(rootPath.count)))
             }
         }
         let data = (try? JSONSerialization.data(withJSONObject: files)) ?? Data("[]".utf8)
@@ -296,10 +337,13 @@ final class LocalHTTPServer {
     private func confinedURL(relPath: String) -> URL? {
         var rel = relPath
         while rel.hasPrefix("/") { rel.removeFirst() }
-        let target = root.appendingPathComponent(rel).standardizedFileURL
+        let target = root.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
+        return isConfined(target) ? target : nil
+    }
+
+    private func isConfined(_ target: URL) -> Bool {
         let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard target.path == root.path || target.path.hasPrefix(rootPath) else { return nil }
-        return target
+        return target.path == root.path || target.path.hasPrefix(rootPath)
     }
 
     /// Directory listing fallback for the browser fs shim. This keeps readdir/exists
@@ -343,7 +387,7 @@ final class LocalHTTPServer {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
             send(conn, status: "500 Internal Server Error",
                  headers: ["Content-Type": "text/plain"],
-                 body: Data("Internal Server Error".utf8), headOnly: false)
+                 body: Data("Internal Server Error".utf8), headOnly: headOnly)
             return
         }
 
@@ -367,9 +411,15 @@ final class LocalHTTPServer {
             return
         }
 
-        var offset = range.lowerBound
         var remaining = bodyLength
         let chunkSize = 256 * 1024
+        do {
+            try handle.seek(toOffset: UInt64(range.lowerBound))
+        } catch {
+            try? handle.close()
+            conn.cancel()
+            return
+        }
 
         func sendNextChunk() {
             if remaining <= 0 {
@@ -377,26 +427,38 @@ final class LocalHTTPServer {
                 conn.cancel()
                 return
             }
-            let want = min(chunkSize, remaining)
+            let data: Data
             do {
-                try handle.seek(toFileOffset: UInt64(offset))
+                data = try handle.read(upToCount: min(chunkSize, remaining)) ?? Data()
             } catch {
                 try? handle.close()
                 conn.cancel()
                 return
             }
-            let data = handle.readData(ofLength: want)
             if data.isEmpty {
                 try? handle.close()
                 conn.cancel()
                 return
             }
-            offset += data.count
             remaining -= data.count
-            conn.send(content: data, completion: .contentProcessed { _ in sendNextChunk() })
+            conn.send(content: data, completion: .contentProcessed { error in
+                if error != nil {
+                    try? handle.close()
+                    conn.cancel()
+                } else {
+                    sendNextChunk()
+                }
+            })
         }
 
-        conn.send(content: headData, completion: .contentProcessed { _ in sendNextChunk() })
+        conn.send(content: headData, completion: .contentProcessed { error in
+            if error != nil {
+                try? handle.close()
+                conn.cancel()
+            } else {
+                sendNextChunk()
+            }
+        })
     }
 
     private func send(_ conn: NWConnection, status: String, headers: [String: String], body: Data, headOnly: Bool) {
@@ -410,11 +472,12 @@ final class LocalHTTPServer {
         }
         head += "\r\n"
 
-        var payload = Data(head.utf8)
-        if !headOnly { payload.append(body) }
-
-        conn.send(content: payload, completion: .contentProcessed { _ in
-            conn.cancel()
+        conn.send(content: Data(head.utf8), completion: .contentProcessed { error in
+            guard error == nil, !headOnly, !body.isEmpty else {
+                conn.cancel()
+                return
+            }
+            conn.send(content: body, completion: .contentProcessed { _ in conn.cancel() })
         })
     }
 

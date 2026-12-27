@@ -183,7 +183,7 @@ enum ModManagerBridge {
   }
 
   function ensureDirs(rel) {
-    if (!rel) return;
+    if (!rel || fsState.dirs[rel]) return;
     var parts = rel.split('/').filter(Boolean);
     var parent = '';
     for (var i = 0; i < parts.length; i++) {

@@ -236,6 +236,10 @@ final class WebController: ObservableObject, AssistInputSink {
     private var periodicMemoryTimer: Timer?
     private var periodicMemoryTicks = 0
 
+    deinit {
+        periodicMemoryTimer?.invalidate()
+    }
+
     func startPeriodicMemoryPressure() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.periodicMemoryTimer == nil else { return }

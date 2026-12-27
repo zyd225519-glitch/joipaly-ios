@@ -8,6 +8,9 @@ enum ImportError: LocalizedError {
     case noIndexHTML
     case noRenpyGame
     case notEnoughSpace(need: Int64, free: Int64)
+    case importInProgress
+    case noAvailablePort
+    case indexWriteFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +21,9 @@ enum ImportError: LocalizedError {
         case .notEnoughSpace(let need, let free):
             return String(format: "手机可用空间不足：解压需要约 %.1f GB，当前只有 %.1f GB。请先清理空间再导入。",
                           Double(need) / 1_073_741_824.0, Double(free) / 1_073_741_824.0)
+        case .importInProgress: return "正在导入其他游戏，请稍后再试。"
+        case .noAvailablePort: return "本地游戏端口已用完。"
+        case .indexWriteFailed(let message): return "无法保存游戏库：\(message)"
         }
     }
 }
@@ -70,9 +76,16 @@ final class GameStore: ObservableObject {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(games) {
-            try? data.write(to: indexURL, options: .atomic)
+        do {
+            try persist(games)
+        } catch {
+            DebugLog.write("game index save failed: \(error)")
         }
+    }
+
+    private func persist(_ list: [Game]) throws {
+        let data = try JSONEncoder().encode(list)
+        try data.write(to: indexURL, options: .atomic)
     }
 
     /// 旧版把 Ren'Py 数据放在 Documents/renpygame；第一次升级后迁移进 RenPyGames/<id>，
@@ -135,7 +148,9 @@ final class GameStore: ObservableObject {
 
     // MARK: - 导入（解压在后台线程，避免大包卡死 UI）
 
+    @MainActor
     func importArchiveAsync(from url: URL, displayName: String) async throws -> Game {
+        guard !isImporting else { throw ImportError.importInProgress }
         isImporting = true
         defer { isImporting = false }
 
@@ -156,7 +171,7 @@ final class GameStore: ObservableObject {
             // Ren'Py: APK (assets/game 或带 x- 前缀的 assets/x-game) 或 PC zip (game/)。
             if let layout = GameStore.detectRenpyLayout(archive) {
                 var need: Int64 = 0
-                for entry in archive {
+                for entry in archive where entry.type != .symlink {
                     if GameStore.renpyRelativePath(entry.path, layout: layout) != nil {
                         need += Int64(entry.uncompressedSize)
                     }
@@ -187,7 +202,7 @@ final class GameStore: ObservableObject {
             try FileManager.default.createDirectory(at: webDest, withIntermediateDirectories: true)
 
             var need: Int64 = 0
-            for entry in archive where !GameStore.shouldSkip(entry.path) {
+            for entry in archive where entry.type != .symlink && !GameStore.shouldSkip(entry.path) {
                 need += Int64(entry.uncompressedSize)
             }
             let attrs = try? FileManager.default.attributesOfFileSystem(forPath: webDest.path)
@@ -213,24 +228,34 @@ final class GameStore: ObservableObject {
         }.value
 
         let port: UInt16? = result.engine == "renpy" ? nil : allocatePort(seed: id)
+        if result.engine != "renpy" && port == nil {
+            try? FileManager.default.removeItem(at: result.directory)
+            throw ImportError.noAvailablePort
+        }
         let game = Game(id: id, name: name, engine: result.engine, directory: result.directory,
                         entry: result.entry, addedAt: Date(), serverPort: port)
-        games.append(game)
-        save()
+        let updated = games + [game]
+        do {
+            try persist(updated)
+        } catch {
+            try? FileManager.default.removeItem(at: result.directory)
+            throw ImportError.indexWriteFailed(error.localizedDescription)
+        }
+        games = updated
         return game
     }
 
-    private func allocatePort(seed: UUID) -> UInt16 {
+    private func allocatePort(seed: UUID) -> UInt16? {
         var h: UInt32 = 2166136261
         for b in seed.uuidString.utf8 {
             h = (h ^ UInt32(b)) &* 16777619
         }
-        let used = Set(games.compactMap { $0.serverPort })
-        for i in 0..<200 {
+        let used = Set(games.filter { $0.engine != "renpy" }.map { $0.tcpPort })
+        for i in 0..<18000 {
             let p = UInt16(21000 + Int((h &+ UInt32(i)) % 18000))
             if !used.contains(p) { return p }
         }
-        return 25000
+        return nil
     }
 
     func delete(_ game: Game) {
@@ -274,7 +299,7 @@ final class GameStore: ObservableObject {
 
     private static func shouldSkip(_ path: String) -> Bool {
         let lower = path.lowercased()
-        if lower.hasPrefix("/") || lower.contains("../") { return true }
+        if lower.hasPrefix("/") || lower.split(separator: "/").contains("..") { return true }
         let last = (lower as NSString).lastPathComponent
         // NW.js 桌面运行时文件，WebView 用不到，跳过可省 ~160MB 并减少解压文件数
         if last.hasSuffix(".dll") || last.hasSuffix(".exe") { return true }
@@ -286,18 +311,23 @@ final class GameStore: ObservableObject {
     }
 
     private static func unzip(_ archive: Archive, to dest: URL) throws {
-        for entry in archive {
+        var createdDirectories = Set<URL>()
+        for entry in archive where entry.type != .symlink {
             var path = entry.path
             while path.hasPrefix("./") { path.removeFirst(2) }
             if path.isEmpty || path == "." { continue }
             if shouldSkip(path) { continue }
             let out = dest.appendingPathComponent(path)
             if entry.type == .directory {
-                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                if createdDirectories.insert(out).inserted {
+                    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                }
                 continue
             }
-            try FileManager.default.createDirectory(at: out.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
+            let parent = out.deletingLastPathComponent()
+            if createdDirectories.insert(parent).inserted {
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
             try archive.extract(entry, to: out)
         }
     }
@@ -324,7 +354,7 @@ final class GameStore: ObservableObject {
         var candidates: [String: (layout: RenpyLayout, score: Int)] = [:]
         var scriptPrefixes = Set<String>()
 
-        for entry in archive {
+        for entry in archive where entry.type != .symlink {
             let p = normalizeZipPath(entry.path)
             let lower = p.lowercased()
             var found: (prefix: String, stripX: Bool, score: Int)? = nil
@@ -371,7 +401,7 @@ final class GameStore: ObservableObject {
         if layout.stripX {
             comps = comps.map { $0.hasPrefix("x-") ? String($0.dropFirst(2)) : $0 }
         }
-        if comps.contains("..") { return nil }
+        if comps.contains("..") || comps.contains(".") { return nil }
         let rel = comps.joined(separator: "/")
         if rel.isEmpty { return nil }
 
@@ -386,15 +416,20 @@ final class GameStore: ObservableObject {
     }
 
     private static func unzipRenpy(_ archive: Archive, layout: RenpyLayout, to gameDir: URL) throws {
-        for entry in archive {
+        var createdDirectories = Set<URL>()
+        for entry in archive where entry.type != .symlink {
             guard let rel = renpyRelativePath(entry.path, layout: layout) else { continue }
             let out = gameDir.appendingPathComponent(rel)
             if entry.type == .directory {
-                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                if createdDirectories.insert(out).inserted {
+                    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                }
                 continue
             }
-            try FileManager.default.createDirectory(at: out.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
+            let parent = out.deletingLastPathComponent()
+            if createdDirectories.insert(parent).inserted {
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
             try archive.extract(entry, to: out)
         }
     }
@@ -438,9 +473,8 @@ final class GameStore: ObservableObject {
             guard let items = try? FileManager.default.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
             for item in items {
-                var isDir: ObjCBool = false
-                FileManager.default.fileExists(atPath: item.path, isDirectory: &isDir)
-                guard isDir.boolValue else { continue }
+                guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey]),
+                      values.isDirectory == true else { continue }
                 let childRel = rel.isEmpty ? item.lastPathComponent : rel + "/" + item.lastPathComponent
                 consider(item, childRel)
                 walk(item, childRel, depth + 1)

@@ -5,6 +5,15 @@ name: build-ipa
 on:
   push:
   workflow_dispatch:
+    inputs:
+      simulator_smoke:
+        description: "Build and run simulator smoke tests"
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-ipa-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -12,14 +21,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test injected runtime scripts
+        run: node tests/test-runtime.js
+
+      - name: Cache Ren'Py SDK archives
+        id: renpy-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/rpy85/downloads
+          key: renpy-8.5.3-sdk-renios-v1
+
       - name: Download Ren'Py 8.5.3 SDK and renios
+        if: steps.renpy-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p /tmp/rpy85
-          curl -fsSL --retry 3 -o /tmp/rpy85/sdk.tar.bz2 https://www.renpy.org/dl/8.5.3/renpy-8.5.3-sdk.tar.bz2
-          curl -fsSL --retry 3 -o /tmp/rpy85/renios.zip https://www.renpy.org/dl/8.5.3/renpy-8.5.3-renios.zip
-          tar -xjf /tmp/rpy85/sdk.tar.bz2 -C /tmp/rpy85
-          unzip -q /tmp/rpy85/renios.zip -d /tmp/rpy85/renios
+          mkdir -p /tmp/rpy85/downloads
+          curl -fsSL --retry 3 -o /tmp/rpy85/downloads/sdk.tar.bz2 https://www.renpy.org/dl/8.5.3/renpy-8.5.3-sdk.tar.bz2
+          curl -fsSL --retry 3 -o /tmp/rpy85/downloads/renios.zip https://www.renpy.org/dl/8.5.3/renpy-8.5.3-renios.zip
+
+      - name: Extract Ren'Py SDK and renios
+        run: |
+          set -euo pipefail
+          tar -xjf /tmp/rpy85/downloads/sdk.tar.bz2 -C /tmp/rpy85
+          unzip -q /tmp/rpy85/downloads/renios.zip -d /tmp/rpy85/renios
 
       - name: Prepare Ren'Py runtime for GameBox
         run: |
@@ -73,7 +97,14 @@ jobs:
           python3 tools/mkipa.py "$APP" -o dist/GameBox.ipa
           python3 tools/mkipa.py --check dist/GameBox.ipa
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameBox-ipa
+          path: dist/GameBox.ipa
+          if-no-files-found: error
+
       - name: Build simulator app
+        if: github.event_name == 'workflow_dispatch' && inputs.simulator_smoke
         run: |
           set -euo pipefail
           xcodebuild \
@@ -88,6 +119,7 @@ jobs:
             build 2>&1 | tail -40
 
       - name: Simulator smoke test (GameBox + Ren'Py mode)
+        if: github.event_name == 'workflow_dispatch' && inputs.simulator_smoke
         run: |
           set -euo pipefail
           APP=$(find build_sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' -type d | head -n 1)
@@ -178,12 +210,7 @@ jobs:
           ls -la dist
 
       - uses: actions/upload-artifact@v4
-        with:
-          name: GameBox-ipa
-          path: dist/GameBox.ipa
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.simulator_smoke && always()
         with:
           name: GameBox-simtest
           path: |

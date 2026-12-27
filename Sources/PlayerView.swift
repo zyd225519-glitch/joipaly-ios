@@ -52,7 +52,9 @@ struct PlayerView: View {
         }
         .onAppear {
             DebugLog.write("player start \(game.name) engine=\(game.engine) GameBox=\(AppInfo.versionLine)")
-            webController.startPeriodicMemoryPressure()
+            if scenePhase == .active {
+                webController.startPeriodicMemoryPressure()
+            }
             startServer()
         }
         .onDisappear {
@@ -61,6 +63,7 @@ struct PlayerView: View {
             webController.stopPeriodicMemoryPressure()
             server?.stop()
             server = nil
+            url = nil
             if rotated {
                 restorePortrait()
             }
@@ -156,14 +159,18 @@ struct PlayerView: View {
         let useModCompat = game.usesModCompat
         DebugLog.write("startServer port=\(game.tcpPort) root=\(game.readAccessURL.path) modCompat=\(useModCompat)")
         let s = LocalHTTPServer(root: game.readAccessURL, port: game.tcpPort, modCompat: useModCompat)
+        server = s
+        errorText = nil
         s.start { result in
             DispatchQueue.main.async {
+                guard self.server === s else { return }
                 switch result {
                 case .success(let u):
                     DebugLog.write("server ready \(u.absoluteString)")
-                    self.server = s
                     self.url = u
                 case .failure(let e):
+                    s.stop()
+                    self.server = nil
                     DebugLog.write("server failed \(e)")
                     self.errorText = e.localizedDescription
                 }
@@ -223,10 +230,23 @@ enum DebugLog {
 
     /// Read only the most recent lines for the diagnostics preview.
     static func recentText(maxLines: Int = 200) -> String {
-        let all = fullText()
-        guard maxLines > 0 else { return all }
-        let lines = all.split(separator: "\n", omittingEmptySubsequences: false)
-        return lines.suffix(maxLines).joined(separator: "\n")
+        guard maxLines > 0 else { return fullText() }
+        return queue.sync {
+            flush()
+            guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return "" }
+            defer { try? handle.close() }
+            do {
+                let end = try handle.seekToEnd()
+                let start = end > 512 * 1024 ? end - 512 * 1024 : 0
+                try handle.seek(toOffset: start)
+                let data = try handle.readToEnd() ?? Data()
+                var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+                if start > 0 && !lines.isEmpty { lines.removeFirst() }
+                return lines.suffix(maxLines).joined(separator: "\n")
+            } catch {
+                return ""
+            }
+        }
     }
 
     static func sizeBytes() -> Int64 {
@@ -320,8 +340,15 @@ struct WebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "gblog")
+        uiView.configuration.userContentController.removeAllUserScripts()
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        private var terminationReloads = 0
+        private var terminationTimes: [Date] = []
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
@@ -338,9 +365,9 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            terminationReloads = 0
             DebugLog.write("nav finish url=\(webView.url?.absoluteString ?? "nil")")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak webView] in
+                guard let webView = webView, webView.navigationDelegate != nil else { return }
                 let js = "var d=document.getElementById('gbdiag'); var c=document.getElementById('gameCanvas'); 'title=' + document.title + ' ; diag=' + (d ? d.textContent.split('\\n').join(' | ') : 'none') + ' ; canvas=' + (c ? c.width + 'x' + c.height + ' style ' + c.style.width + 'x' + c.style.height : 'none') + ' ; body=' + (document.body ? document.body.innerText.slice(0,200) : 'nobody');"
                 webView.evaluateJavaScript(js) { result, error in
                     DebugLog.write("js result=\(String(describing: result)) err=\(String(describing: error))")
@@ -357,13 +384,16 @@ struct WebView: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard terminationReloads < 3 else {
+            let now = Date()
+            terminationTimes.removeAll { now.timeIntervalSince($0) > 120 }
+            guard terminationTimes.count < 3 else {
                 DebugLog.write("webContentProcessDidTerminate giving up")
                 return
             }
-            terminationReloads += 1
-            DebugLog.write("webContentProcessDidTerminate reloads=\(terminationReloads); reloading to title without snapshot restore")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            terminationTimes.append(now)
+            DebugLog.write("webContentProcessDidTerminate reloads=\(terminationTimes.count); reloading to title without snapshot restore")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak webView] in
+                guard let webView = webView, webView.navigationDelegate != nil else { return }
                 webView.reload()
             }
         }

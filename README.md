@@ -2,7 +2,7 @@
 
 把 JoiPlay 的思路搬到 iPhone/iPad：一个 App，导入游戏压缩包，自动识别引擎并全屏运行。
 
-## 当前状态（v0.3.1）
+## 当前状态（v0.3.9）
 
 **已实现引擎（全部不需要 JIT、不需要越狱）：**
 
@@ -115,6 +115,9 @@ ModManager.loadMods(mods)
 - v0.3.7 改用常驻 `WebController` 内的 `Timer` 管理周期触发（SwiftUI `onReceive` 定时器在实际会话里未能触发），并记录 `periodic memory timer started/stopped`
 - v0.3.8 在周期触发中增加 GameBox 深度清理：启动后前 3 个周期（约 20/40/60 秒）执行 `ImageManager.clear()` + `Graphics.callGC()`，之后每 60 秒执行一次；用来覆盖真机上 40–50 秒就被 WebContent 回收、又收不到 App 内存警告的启动阶段
 - v0.3.8 给 RPG Maker MV/MZ 的 `Bitmap.load` 加全局并发限制：普通模式最多同时加载 4 张图片，低内存安全模式最多 2 张，降低标题/地图加载阶段的解码峰值；返回对象仍是原有异步 Bitmap，Mod 可继续用 `addLoadListener`
+- v0.3.9 分别接入 MV 和 MZ 的原生图片请求入口，保留 Bitmap 构造、解码和监听流程；正在加载时暂停图片缓存驱逐，MV 按引擎的缓存预算回收，MZ 运行中的位图保留，两个引擎继续回收空闲 GPU 纹理
+- v0.3.9 优化文件清单生成、断开的 HTTP 请求清理、大文件 Range 读取和大型压缩包导入；播放器退出时释放网络和 WebView 资源，诊断预览仅加载日志尾部
+- v0.3.9 手动快照恢复请求仅消费一次，快照索引成功保存后才清理旧记录
 - 日志会记录 `memory: trim image=... texture=...`、`memory warning: webkit pressure posted code=...`、`periodic memory pressure posted code=...`，以及带 GameBox 版本的 `player start`，便于验证效果
 - 这些措施只降低峰值、减少缓存滞留，不能改变 iOS 对 WebContent 的进程内存上限
 
@@ -170,7 +173,9 @@ ModManager.loadMods(mods)
 3. 安装 XcodeGen，用 `project.yml` 生成工程
 4. `xcodebuild` Release 构建（`CODE_SIGNING_ALLOWED=NO`）
 5. 用 `tools/mkipa.py` 打包 + 校验，上传 `GameBox.ipa`
-6. 另构建模拟器版本，自动验证普通模式截图与 Ren'Py 模式（The Question）截图
+6. 在 Actions 手动运行 `build-ipa` 并开启 `simulator_smoke`（默认开启），额外构建模拟器并执行普通模式、Ren'Py 和 Mod 冒烟测试；普通 push 直接生成 IPA
+
+流水线缓存 Ren'Py 8.5.3 下载包、取消同一分支同类触发的过期任务，并在模拟器测试开始前上传 IPA。
 
 RenPyBox 独立测试流水线（`.github/workflows/build-renpy.yml`）仍保留，用于单独验证 Ren'Py 8.5.3 iOS 运行时。
 

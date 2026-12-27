@@ -29,6 +29,7 @@ enum PageSnapshotHistory {
       var dbPromise = null;
       var restored = false;
       var restoreBusy = false;
+      var snapshotBusy = false;
       var lastLogAt = 0;
       var readySince = 0;
       var restoreStartedAt = Date.now();
@@ -58,7 +59,10 @@ enum PageSnapshotHistory {
       function writeIndex(list) {
         try {
           localStorage.setItem(INDEX_KEY, JSON.stringify(list));
-        } catch (e) {}
+          return true;
+        } catch (e) {
+          return false;
+        }
       }
 
       function openDB() {
@@ -77,6 +81,9 @@ enum PageSnapshotHistory {
           } catch (e) {
             resolve(null);
           }
+        }).then(function (db) {
+          if (!db) dbPromise = null;
+          return db;
         });
         return dbPromise;
       }
@@ -88,7 +95,6 @@ enum PageSnapshotHistory {
             var tx = db.transaction(STORE, 'readwrite');
             tx.objectStore(STORE).put(record, record.id);
             tx.oncomplete = function () { callback(true); };
-            tx.onerror = function () { callback(false); };
             tx.onabort = function () { callback(false); };
           } catch (e) {
             callback(false);
@@ -149,6 +155,7 @@ enum PageSnapshotHistory {
 
       function takeSnapshot() {
         try {
+          if (snapshotBusy) return false;
           if (!window.DataManager || !window.SceneManager) return false;
           if (!DataManager.isDatabaseLoaded || !DataManager.isDatabaseLoaded()) return false;
           if (!SceneManager._scene) return false;
@@ -169,7 +176,9 @@ enum PageSnapshotHistory {
           meta.size = json.length;
           var record = { id: id, time: now, data: json };
 
+          snapshotBusy = true;
           putRecord(record, function (ok) {
+            snapshotBusy = false;
             if (!ok) {
               gbLog('save failed');
               return;
@@ -178,7 +187,10 @@ enum PageSnapshotHistory {
             index.unshift(meta);
             index.sort(function (a, b) { return b.time - a.time; });
             var keep = index.slice(0, MAX_SNAPSHOTS);
-            writeIndex(keep);
+            if (!writeIndex(keep)) {
+              gbLog('index write failed');
+              return;
+            }
             pruneRecords(keep.map(function (item) { return item.id; }));
             if (now - lastLogAt > 300000) {
               lastLogAt = now;
@@ -236,12 +248,17 @@ enum PageSnapshotHistory {
         return name === 'Scene_Title' || name === 'Scene_Map';
       }
 
+      // A manual request is consumed once, before the new page changes game
+      // state. A later WebContent crash cannot replay the same snapshot.
+      var requestedRestore = pendingId();
+      if (requestedRestore) clearPending();
+
       var restoreTimer = setInterval(function () {
         if (restored) {
           clearInterval(restoreTimer);
           return;
         }
-        var id = pendingId();
+        var id = requestedRestore;
         if (!id) {
           if (Date.now() - restoreStartedAt > 5000) clearInterval(restoreTimer);
           return;
@@ -250,6 +267,7 @@ enum PageSnapshotHistory {
           readySince = 0;
           if (Date.now() - restoreStartedAt > 120000) {
             clearPending();
+            restored = true;
             clearInterval(restoreTimer);
             gbLog('restore timeout');
           }
@@ -277,8 +295,9 @@ enum PageSnapshotHistory {
               throw new Error('restore unavailable');
             }
             gbLog('restore start ' + id + ' size=' + record.data.length);
+            var contents = JsonEx.parse(record.data);
             DataManager.createGameObjects();
-            DataManager.extractSaveContents(JsonEx.parse(record.data));
+            DataManager.extractSaveContents(contents);
             clearPending();
             restored = true;
             window.__gbSnapshotRestoring = false;
@@ -298,6 +317,7 @@ enum PageSnapshotHistory {
       setInterval(function () {
         try {
           if (document.visibilityState === 'hidden') return;
+          if (requestedRestore && !restored) return;
           if (localStorage.getItem(PENDING_KEY)) return;
           takeSnapshot();
         } catch (e) {}
