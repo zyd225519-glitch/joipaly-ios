@@ -219,3 +219,42 @@ function testMaintenance() {
   console.log('page maintenance, idle GPU and protected cache entries passed');
 }
 testMaintenance();
+
+async function testAtlasQueue() {
+  const jobs=[], timers=[], logs=[];
+  let active=0, peak=0, now=0;
+  const parser={name:'loadTextures',load(url){
+    if(!url.includes('_fast/'))return Promise.resolve(url);
+    active++;peak=Math.max(peak,active);
+    return new Promise(resolve=>jobs.push(()=>{active--;resolve(url);}));
+  }};
+  const base={resource:{src:'img/hero_fast/map/atlas.png'},realWidth:2048,realHeight:2048};
+  function DisplayObject(){}
+  Object.defineProperty(DisplayObject.prototype,'cacheAsBitmap',{
+    configurable:true,get(){return !!this._cacheAsBitmap},set(value){this._cacheAsBitmap=value;}
+  });
+  let released=0;
+  const pool={texturePool:{a:[{baseTexture:{realWidth:2048,realHeight:1024}}]},clear(destroy){assert.equal(destroy,true);this.texturePool={};released++;}};
+  const filter={texturePool:pool,defaultFilterStack:[{}]};
+  const r={filter,renderTexture:{current:null},textureGC:{run(){}}};
+  const c={Date:{now:()=>now},document:{},PIXI:{DisplayObject,Assets:{loader:{parsers:[parser]},cache:{_cache:new Map([['a',{baseTexture:base}],['b',{baseTexture:base}]])}}},Graphics:{_renderer:r},
+    ImageManager:{cache:{}},__GAMEBOX_PROFILE__:'minimum',setInterval(f,d){timers.push([f,d]);return timers.length;},clearInterval(){},setTimeout(){},
+    webkit:{messageHandlers:{gblog:{postMessage:s=>logs.push(s)}}}};
+  c.window=c;vm.createContext(c);vm.runInContext(source('PageMemoryTuning.swift'),c);
+  timers.filter(t=>t[1]===250).forEach(t=>t[0]());
+  const promises=[1,2,3].map(i=>parser.load('img/hero_fast/map/'+i+'.png'));
+  const wait=()=>new Promise(resolve=>setImmediate(resolve));
+  await wait();assert.equal(active,1);
+  for(let i=0;i<3;i++){jobs.shift()();await wait();}
+  await Promise.all(promises);assert.equal(peak,1);
+  assert.equal(await parser.load('img/other/a.png'),'img/other/a.png');
+  const draw=new DisplayObject();draw.name='img/hero/map';draw.children=[{texture:{baseTexture:base}}];
+  draw.cacheAsBitmap=true;assert.equal(draw.cacheAsBitmap,false);
+  draw.name='normal';draw.cacheAsBitmap=true;assert.equal(draw.cacheAsBitmap,true);
+  filter.defaultFilterStack.push({});c.__gbTrimMemory(true);assert.equal(released,0);
+  filter.defaultFilterStack.pop();now=10000;c.__gbTrimMemory(true);assert.equal(released,1);
+  assert.ok(logs.some(s=>s.includes('atlas cache pages=1 decodedMiB~=16')));
+  assert.ok(logs.some(s=>s.includes('temporary pool releasedMiB~=8')));
+  console.log('atlas decode, compositing and idle render target tests passed');
+}
+testAtlasQueue().catch(e=>{console.error(e);process.exitCode=1;});

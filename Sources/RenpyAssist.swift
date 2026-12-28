@@ -371,7 +371,7 @@ final class NativeAssistOverlayController: NSObject {
                         self.store.update(self.game) { $0.assistGamepad = next }
                         self.dismissModal()
                     },
-                    onRotate: nil,
+                    onRotate: { [weak self] in self?.rotateScreen() },
                     onExit: { [weak self] in
                         self?.input.releaseAll()
                         exit(0)
@@ -380,6 +380,27 @@ final class NativeAssistOverlayController: NSObject {
                 .padding(.top, 64)
             }
         }
+    }
+
+    private func rotateScreen() {
+        dismissModal()
+        gb_sdl_allow_orientations()
+        let scene = root.view.window?.windowScene ?? UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first
+        let landscape = scene.map { !$0.interfaceOrientation.isLandscape }
+            ?? (root.view.bounds.height > root.view.bounds.width)
+        let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
+        if #available(iOS 16.0, *), let scene {
+            root.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+                DebugLog.write("renpy rotate error=\(error)")
+            }
+        } else {
+            let orientation: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
+            UIDevice.current.setValue(orientation.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+        DebugLog.write("renpy rotate requested landscape=\(landscape)")
     }
 
     private func presentSettings() {

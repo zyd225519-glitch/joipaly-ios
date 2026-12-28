@@ -32,10 +32,111 @@ enum PageMemoryTuning {
       var pendingTrim = false;
       var lastMaintenance = -Infinity;
       var lastSceneName = '';
+      var atlasJobs = [];
+      var atlasActive = 0;
+      var atlasPeak = 0;
 
       function concurrency() {
         return Date.now() < pressureUntil ? 1 : limit;
       }
+
+      function atlasPath(url) {
+        return /(?:^|\/)[^\/]+_fast\/.+\.(?:png|webp|jpe?g)(?:[?#]|$)/i.test(String(url || ''));
+      }
+
+      function pumpAtlases() {
+        var max = mode === 'original' && Date.now() >= pressureUntil ? 2 : 1;
+        while (atlasActive < max && atlasJobs.length) {
+          var job = atlasJobs.shift();
+          atlasActive++;
+          atlasPeak = Math.max(atlasPeak, atlasActive);
+          (function (task) {
+            Promise.resolve().then(task.run).then(task.resolve, task.reject).finally(function () {
+              atlasActive--;
+              pumpAtlases();
+            });
+          })(job);
+        }
+      }
+
+      function installAtlasHooks() {
+        var pixi = window.PIXI;
+        if (!pixi || !pixi.Assets || !pixi.Assets.loader) return false;
+        var parsers = pixi.Assets.loader.parsers || [];
+        var parser = parsers.find(function (p) { return p.name === 'loadTextures'; }) || pixi.loadTextures;
+        if (!parser || typeof parser.load !== 'function') return false;
+        if (!parser.load.__gbAtlasLimited) {
+          var load = parser.load;
+          parser.load = function (url) {
+            if (!atlasPath(url)) return load.apply(this, arguments);
+            var self = this, args = arguments;
+            return new Promise(function (resolve, reject) {
+              atlasJobs.push({run: function () { return load.apply(self, args); }, resolve: resolve, reject: reject});
+              pumpAtlases();
+            });
+          };
+          parser.load.__gbAtlasLimited = true;
+          gbLog('atlas decode limit=' + (mode === 'original' ? 2 : 1) + ' mode=' + mode);
+        }
+        // FastCutIns names its compositing container with the pose path.
+        // Rendering its already loaded child textures directly avoids a second
+        // large offscreen copy, with the original atlas dimensions intact.
+        var proto = pixi.DisplayObject && pixi.DisplayObject.prototype;
+        var desc = proto && Object.getOwnPropertyDescriptor(proto, 'cacheAsBitmap');
+        if (desc && desc.configurable && desc.set && !desc.set.__gbAtlasGuard) {
+          var set = desc.set;
+          desc.set = function (value) {
+            if (value && this.children && this.children.length &&
+                /(?:^|\/)img\/[^/]+\/[^/]+\/?$/i.test(String(this.name || '')) &&
+                this.children.some(function (child) {
+                  var b = child.texture && child.texture.baseTexture;
+                  return b && b.resource && atlasPath(b.resource.src);
+                })) {
+              if (this._cacheAsBitmap) set.call(this, false);
+              return;
+            }
+            set.call(this, value);
+          };
+          desc.set.__gbAtlasGuard = true;
+          Object.defineProperty(proto, 'cacheAsBitmap', desc);
+        }
+        return true;
+      }
+
+      function atlasStats() {
+        var cache = window.PIXI && PIXI.Assets && PIXI.Assets.cache && PIXI.Assets.cache._cache;
+        var bases = new Set(), bytes = 0;
+        if (cache && typeof cache.forEach === 'function') cache.forEach(function (value) {
+          var base = value && value.baseTexture;
+          if (!base || bases.has(base) || !base.resource || !atlasPath(base.resource.src)) return;
+          bases.add(base);
+          bytes += (base.realWidth || base.width || 0) * (base.realHeight || base.height || 0) * 4;
+        });
+        return {pages: bases.size, bytes: bytes};
+      }
+
+      function trimTemporaryTextures(r, aggressive) {
+        var filter = r && r.filter, pool = filter && filter.texturePool;
+        // Only returned pool entries may be destroyed, between render calls.
+        if (!pool || typeof pool.clear !== 'function' || !filter.defaultFilterStack ||
+            filter.defaultFilterStack.length !== 1 ||
+            (r.renderTexture && r.renderTexture.current)) return 0;
+        var bytes = 0;
+        Object.keys(pool.texturePool || {}).forEach(function (key) {
+          (pool.texturePool[key] || []).forEach(function (t) {
+            var b = t && t.baseTexture;
+            if (b) bytes += (b.realWidth || b.width || 0) * (b.realHeight || b.height || 0) * 4;
+          });
+        });
+        if (!bytes || (!aggressive && bytes < 16 * 1048576)) return 0;
+        pool.clear(true);
+        return bytes;
+      }
+
+      var atlasInstallTimer = setInterval(function () {
+        if (installAtlasHooks()) clearInterval(atlasInstallTimer);
+      }, 250);
+      setTimeout(function () { clearInterval(atlasInstallTimer); }, 30000);
 
       // Only replace the display texture of static images. Bitmap._image remains
       // available at native dimensions for pixel reads and subsequent edits.
@@ -299,7 +400,11 @@ enum PageMemoryTuning {
         var stats;
         try {
           stats = imageStats();
-          if (stats.bytes + stats.gpu > 384 * 1048576) pressureUntil = now + 15000;
+          var atlas = atlasStats();
+          stats.atlasBytes = atlas.bytes;
+          stats.atlasPages = atlas.pages;
+          var budget = mode === 'minimum' ? 192 : mode === 'balanced' ? 320 : 448;
+          if (stats.bytes + stats.gpu + atlas.bytes > budget * 1048576) pressureUntil = now + 15000;
         } catch (e) {}
         pendingTrim = !!(loadQueue.length || loadActive.length);
         var imageCleared = trimImages(underPressure || Date.now() < pressureUntil);
@@ -308,7 +413,8 @@ enum PageMemoryTuning {
           var r = renderer();
           if (r && r.textureGC && typeof r.textureGC.maxIdle === 'number') {
             // PIXI releases idle GPU allocations; decoded source images stay available.
-            r.textureGC.maxIdle = Math.min(r.textureGC.maxIdle, underPressure ? 60 : 180);
+            var idle = mode === 'minimum' || underPressure ? 60 : mode === 'balanced' ? 120 : 180;
+            r.textureGC.maxIdle = Math.min(r.textureGC.maxIdle, idle);
           }
           if (window.Graphics && typeof Graphics.callGC === 'function') {
             Graphics.callGC();
@@ -320,6 +426,12 @@ enum PageMemoryTuning {
             }
           }
         } catch (e) {}
+        try {
+          var freed = trimTemporaryTextures(renderer(), mode === 'minimum' || underPressure || now < pressureUntil);
+          if (freed) gbLog('temporary pool releasedMiB~=' + mib(freed));
+        } catch (e) {}
+        if (stats) gbLog('atlas cache pages=' + stats.atlasPages + ' decodedMiB~=' + mib(stats.atlasBytes) +
+          ' active=' + atlasActive + ' queued=' + atlasJobs.length + ' peak=' + atlasPeak);
         if (stats) gbLog('sample cache=' + stats.count + ' waiting=' + stats.pending +
           ' decodedMiB~=' + mib(stats.bytes) + ' gpuMiB~=' + mib(stats.gpu) + ' uploaded=' + stats.uploaded);
         gbLog('trim image=' + imageCleared + ' texture=' + textureGC + ' active=' + loadActive.length + ' queued=' + loadQueue.length + ' pending=' + pendingTrim);
@@ -334,7 +446,7 @@ enum PageMemoryTuning {
         var name = scene.constructor && scene.constructor.name || '';
         var changed = name !== lastSceneName;
         lastSceneName = name;
-        if (changed || Date.now() - lastMaintenance >= 15000) window.__gbTrimMemory(false);
+        if (changed || Date.now() - lastMaintenance >= (mode === 'minimum' ? 8000 : 15000)) window.__gbTrimMemory(false);
       }, 5000);
 
       var ttlTimer = setInterval(function () {

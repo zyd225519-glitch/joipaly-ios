@@ -2,6 +2,11 @@
 #include <SDL.h>
 #include <string.h>
 
+void gb_sdl_allow_orientations(void) {
+    SDL_SetHintWithPriority(SDL_HINT_ORIENTATIONS,
+                            "Portrait LandscapeLeft LandscapeRight", SDL_HINT_OVERRIDE);
+}
+
 static Uint32 gb_sdl_window_id(void) {
     SDL_Window *window = SDL_GetKeyboardFocus();
     if (!window) {
