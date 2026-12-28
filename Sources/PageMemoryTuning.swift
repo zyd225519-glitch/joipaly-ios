@@ -44,6 +44,188 @@ enum PageMemoryTuning {
         return /(?:^|\/)[^\/]+_fast\/.+\.(?:png|webp|jpe?g)(?:[?#]|$)/i.test(String(url || ''));
       }
 
+      // FastCutIns supplies explicit group loads and its actor texture cache.
+      var atlasGroups = new Map(), actorCaches = new Set();
+      var spriteRefs = new WeakMap(), spriteOwners = new WeakMap();
+      var atlasLoads = 0, atlasEviction = null, nativeSpriteTracking = false;
+
+      function groupTouch(path) {
+        var g = atlasGroups.get(path);
+        if (g) g.touched = Date.now();
+      }
+
+      function trackSprite(sprite, texture) {
+        if (typeof WeakRef !== 'function') return;
+        var old = spriteOwners.get(sprite);
+        if (old) { old.refs.delete(old.ref); spriteOwners.delete(sprite); }
+        var base = texture && texture.baseTexture;
+        if (!base || !base.resource || !atlasPath(base.resource.src)) return;
+        var refs = spriteRefs.get(base);
+        if (!refs) { refs = new Set(); spriteRefs.set(base, refs); }
+        var ref = new WeakRef(sprite);
+        refs.add(ref);
+        spriteOwners.set(sprite, {refs: refs, ref: ref});
+      }
+
+      function atlasBytes(group) {
+        var bytes = 0;
+        group.bases.forEach(function (b) {
+          bytes += (b.realWidth || b.width || 0) * (b.realHeight || b.height || 0) * 4;
+        });
+        return bytes;
+      }
+
+      function recordGroup(assets, path, sheet) {
+        if (!sheet || !sheet.baseTexture || !sheet.textures || !sheet.data) return;
+        var linked = sheet.linkedSheets || [];
+        var names = sheet.data.meta && sheet.data.meta.related_multi_packs || [];
+        if (names.length !== linked.length) return;
+        var sheets = [sheet].concat(linked);
+        var url = new URL(path, location.href);
+        var urls = [url.href].concat(names.map(function (name) { return new URL(name, url).href; }));
+        if (!sheets.every(function (s) {
+          return s && s.baseTexture && s.baseTexture.resource && atlasPath(s.baseTexture.resource.src) &&
+            typeof s.destroy === 'function';
+        })) return;
+        atlasGroups.set(path, {path: path, assets: assets, sheets: sheets, urls: urls,
+          bases: new Set(sheets.map(function (s) { return s.baseTexture; })), touched: Date.now()});
+      }
+
+      window.__gbFastAtlas = {
+        touch: groupTouch,
+        registerCache: function (cache) { actorCaches.add(cache); },
+        load: async function (assets, path) {
+          // A group pending unload must finish before any allocator reuses it.
+          if (atlasEviction) await atlasEviction;
+          atlasLoads++;
+          try {
+            var sheet = await assets.load({src: path});
+            recordGroup(assets, path, sheet);
+            groupTouch(path);
+            return sheet;
+          } finally { atlasLoads--; }
+        }
+      };
+
+      function hasLiveAtlas(group, sceneBases) {
+        for (var base of group.bases) {
+          if (sceneBases.has(base)) return true;
+          var refs = spriteRefs.get(base);
+          if (!refs) continue;
+          for (var ref of refs) {
+            var sprite = ref.deref();
+            if (!sprite || sprite.destroyed || sprite._destroyed ||
+                !sprite.texture || sprite.texture.baseTexture !== base) refs.delete(ref);
+            else return true;
+          }
+        }
+        return false;
+      }
+
+      function liveSceneBases() {
+        var bases = new Set(), seen = new Set(), stack = [];
+        if (window.SceneManager) stack.push(SceneManager._scene, SceneManager._nextScene);
+        while (stack.length) {
+          var node = stack.pop();
+          if (!node || seen.has(node)) continue;
+          seen.add(node);
+          var texture = node._texture;
+          if (texture && texture.baseTexture) bases.add(texture.baseTexture);
+          if (node.children) node.children.forEach(function (child) { stack.push(child); });
+          if (node.mask) stack.push(node.mask);
+        }
+        return bases;
+      }
+
+      function evictAtlas(group) {
+        var assets = group.assets, cache = assets.cache, loader = assets.loader;
+        var held = cache._cacheMap && cache._cacheMap.get(group.path);
+        if (!held || !loader.promiseCache || !group.urls.every(function (url) {
+          return !!loader.promiseCache[url];
+        })) return null;
+        // Another group may reference the same image; keep such image sources.
+        var retainedBases = new Set(), externalSheet = false;
+        var frames = new Set();
+        group.sheets.forEach(function (s) {
+          Object.values(s.textures).forEach(function (t) { frames.add(t); });
+        });
+        var owned = new Set(held.cacheKeys || []);
+        cache._cache.forEach(function (value, key) {
+          if (owned.has(key)) return;
+          if (group.sheets.includes(value) || frames.has(value)) externalSheet = true;
+          if (value && value.baseTexture && !frames.has(value)) retainedBases.add(value.baseTexture);
+        });
+        if (externalSheet) return null;
+        // Do not tear down a multipack sheet owned by another tracked group.
+        for (var other of atlasGroups.values()) {
+          if (other === group) continue;
+          if (other.sheets.some(function (s) { return group.sheets.includes(s); })) return null;
+          other.bases.forEach(function (b) { retainedBases.add(b); });
+        }
+        var imageURLs = [], releasedBytes = 0;
+        for (var base of group.bases) {
+          if (retainedBases.has(base)) continue;
+          var imageURL = new URL(base.resource.src, location.href).href;
+          if (!loader.promiseCache[imageURL]) return null;
+          imageURLs.push(imageURL);
+          releasedBytes += (base.realWidth || base.width || 0) * (base.realHeight || base.height || 0) * 4;
+        }
+
+        // The explicit FastCutIns cache can recreate these entries from their
+        // original pose when next drawn. Preserve all other cached actor info.
+        actorCaches.forEach(function (cache) {
+          cache.forEach(function (infos, id) {
+            if (Array.isArray(infos) && infos.some(function (info) {
+              return info && info.texture && group.bases.has(info.texture.baseTexture);
+            })) cache.delete(id);
+          });
+        });
+        var estimated = atlasBytes(group);
+        cache.remove(group.path);
+        group.urls.forEach(function (url) { delete loader.promiseCache[url]; });
+        group.sheets.forEach(function (sheet) { sheet.destroy(false); });
+        atlasGroups.delete(group.path);
+        return Promise.resolve(loader.unload(imageURLs)).then(function () {
+          gbLog('atlas unloaded pages=' + group.sheets.length + ' imageSources=' +
+            imageURLs.length + ' releasedMiB~=' + mib(releasedBytes) + ' groupMiB~=' + mib(estimated));
+        });
+      }
+
+      function trimIdleAtlases(aggressive) {
+        if (!nativeSpriteTracking || !actorCaches.size || atlasEviction ||
+            atlasActive || atlasJobs.length || atlasLoads || atlasGroups.size < 2) return;
+        if (!window.SceneManager || !SceneManager._scene ||
+            (SceneManager.isSceneChanging && SceneManager.isSceneChanging())) return;
+        var bases = liveSceneBases(), now = Date.now();
+        var age = mode === 'minimum' ? 10000 : aggressive ? 18000 : 45000;
+        var oldest = Array.from(atlasGroups.values()).sort(function (a,b) { return a.touched-b.touched; });
+        oldest.pop(); // Always retain the most recently requested group.
+        for (var group of oldest) {
+          if (now - group.touched < age || hasLiveAtlas(group, bases)) continue;
+          try {
+            var task = evictAtlas(group);
+            if (!task) continue;
+            atlasEviction = task.catch(function (e) { gbLog('atlas unload failed '+e); })
+              .finally(function () { atlasEviction = null; });
+            break;
+          } catch (e) { gbLog('atlas unload skipped '+e); break; }
+        }
+      }
+
+      setInterval(function () {
+        if (document.hidden || atlasGroups.size < 2) return;
+        var bytes = 0, unique = new Set();
+        atlasGroups.forEach(function (g) {
+          g.bases.forEach(function (b) {
+            if (unique.has(b)) return;
+            unique.add(b);
+            bytes += (b.realWidth || b.width || 0) * (b.realHeight || b.height || 0) * 4;
+          });
+        });
+        var target = mode === 'minimum' ? 120 : mode === 'balanced' ? 180 : 240;
+        trimIdleAtlases(bytes > target * 1048576 || Date.now() < pressureUntil);
+      }, 3000);
+
       function pumpAtlases() {
         var max = mode === 'original' && Date.now() >= pressureUntil ? 2 : 1;
         while (atlasActive < max && atlasJobs.length) {
@@ -77,6 +259,20 @@ enum PageMemoryTuning {
           };
           parser.load.__gbAtlasLimited = true;
           gbLog('atlas decode limit=' + (mode === 'original' ? 2 : 1) + ' mode=' + mode);
+        }
+        var spriteProto = pixi.Sprite && pixi.Sprite.prototype;
+        var textureDesc = spriteProto && Object.getOwnPropertyDescriptor(spriteProto, 'texture');
+        if (textureDesc && textureDesc.configurable && textureDesc.set && typeof WeakRef === 'function') {
+          if (!textureDesc.set.__gbTrackAtlas) {
+            var originalSet = textureDesc.set;
+            textureDesc.set = function (texture) {
+              originalSet.call(this, texture);
+              trackSprite(this, this.texture);
+            };
+            textureDesc.set.__gbTrackAtlas = true;
+            Object.defineProperty(spriteProto, 'texture', textureDesc);
+          }
+          nativeSpriteTracking = true;
         }
         // FastCutIns names its compositing container with the pose path.
         // Rendering its already loaded child textures directly avoids a second
@@ -428,6 +624,7 @@ enum PageMemoryTuning {
         } catch (e) {}
         try {
           var freed = trimTemporaryTextures(renderer(), mode === 'minimum' || underPressure || now < pressureUntil);
+          trimIdleAtlases(underPressure || now < pressureUntil);
           if (freed) gbLog('temporary pool releasedMiB~=' + mib(freed));
         } catch (e) {}
         if (stats) gbLog('atlas cache pages=' + stats.atlasPages + ' decodedMiB~=' + mib(stats.atlasBytes) +

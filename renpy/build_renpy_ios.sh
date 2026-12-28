@@ -23,6 +23,39 @@ else
 fi
 
 cp -R "$SDK_DIR/renpy" "$OUT_DIR/base/renpy"
+
+# Older Ren'Py games resolve Movie paths relative to game/images as well.
+# Keep SDK 8.5.3's native search order and add that legacy media fallback.
+python3 - "$OUT_DIR/base/renpy/loader.py" <<'PY_MEDIA'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+needle = '''        rv.append(directory + "/")
+
+    return rv
+
+
+def load(name, directory=None, tl=True):'''
+replacement = '''        rv.append(directory + "/")
+
+    if directory == "audio":
+        if language is not None:
+            fallback = renpy.config.tl_directory + "/" + language + "/images/"
+            if fallback not in rv:
+                rv.append(fallback)
+        if "images/" not in rv:
+            rv.append("images/")
+
+    return rv
+
+
+def load(name, directory=None, tl=True):'''
+if s.count(needle) != 1:
+    raise SystemExit("RenPy media search hook not found")
+p.write_text(s.replace(needle, replacement), encoding="utf-8")
+PY_MEDIA
+
 cp -R "$SDK_DIR/lib/$PY_LIB" "$OUT_DIR/base/lib/$PY_LIB"
 
 rm -rf "$OUT_DIR/base/game"

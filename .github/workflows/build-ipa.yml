@@ -26,7 +26,7 @@ jobs:
 
       - name: Test relative file paths
         run: |
-          swiftc Sources/GameFileManifest.swift tests/ManifestTest.swift -o "$RUNNER_TEMP/test-manifest"
+          swiftc Sources/GameFileManifest.swift Sources/FastCutInsCompatibility.swift tests/ManifestTest.swift -o "$RUNNER_TEMP/test-manifest"
           "$RUNNER_TEMP/test-manifest"
 
       - name: Cache Ren'Py SDK archives

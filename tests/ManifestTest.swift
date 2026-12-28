@@ -20,5 +20,16 @@ struct ManifestTest {
             precondition(found.sorted() == paths.sorted(), "Unexpected paths: \(found)")
         }
         print("Game file manifest passed")
+        let fixture = """
+        function startLoadingSpriteSheet(spriteSheetPath) {
+        pixi_js__WEBPACK_IMPORTED_MODULE_4__.Assets.load({ src: spriteSheetPath })
+        function getTexture(resource, name) {
+        const actorsTexturesCache = new Map();
+        """
+        let patched = FastCutInsCompatibility.patch(fixture)
+        precondition(patched?.contains("__gbFastAtlas.load") == true)
+        precondition(patched?.contains("registerCache(actorsTexturesCache)") == true)
+        precondition(FastCutInsCompatibility.patch("unknown version") == nil)
+        print("FastCutIns compatibility markers passed")
     }
 }
