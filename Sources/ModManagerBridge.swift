@@ -1262,7 +1262,7 @@ enum ModManagerBridge {
     return ensureFS().then(function () {
       installNodeShims();
       var selected = mods || [];
-      if (!window.__GAMEBOX_LOW_MEMORY__) {
+      if (!window.__GAMEBOX_SKIP_MODS__) {
         return loadSelectedMods(selected);
       }
       return detectLowMemoryMods(selected).then(function (skipped) {

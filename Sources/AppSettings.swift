@@ -1,21 +1,35 @@
 import Foundation
 import Combine
 
-/// Global GameBox settings shared by the library, every player and the web
-/// ModManager bridge. Future common options belong here instead of being stored
-/// per game.
+enum MemoryProfile: String, CaseIterable {
+    case original, balanced, minimum
+
+    var title: String {
+        switch self {
+        case .original: return "原画"
+        case .balanced: return "均衡"
+        case .minimum: return "极限省内存"
+        }
+    }
+}
+
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
-    static let lowMemoryKey = "gamebox.lowMemoryMode"
+    private static let profileKey = "gamebox.memoryProfile"
+    private static let skipKey = "gamebox.skipHeavyMods"
 
-    @Published var lowMemoryMode: Bool {
-        didSet {
-            UserDefaults.standard.set(lowMemoryMode, forKey: Self.lowMemoryKey)
-        }
+    @Published var profile: MemoryProfile {
+        didSet { UserDefaults.standard.set(profile.rawValue, forKey: Self.profileKey) }
+    }
+    @Published var skipHeavyMods: Bool {
+        didSet { UserDefaults.standard.set(skipHeavyMods, forKey: Self.skipKey) }
     }
 
     private init() {
-        lowMemoryMode = UserDefaults.standard.bool(forKey: Self.lowMemoryKey)
+        let defaults = UserDefaults.standard
+        profile = defaults.string(forKey: Self.profileKey).flatMap(MemoryProfile.init(rawValue:)) ?? .original
+        skipHeavyMods = (defaults.object(forKey: Self.skipKey) as? Bool)
+            ?? defaults.bool(forKey: "gamebox.lowMemoryMode")
     }
 }
 

@@ -11,18 +11,27 @@ struct SettingsView: View {
         NavigationView {
             Form {
                 Section {
-                    Toggle(isOn: $settings.lowMemoryMode) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("低内存安全模式")
-                            Text("全局开关 · 下次启动游戏时生效")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                    Picker("画质模式", selection: $settings.profile) {
+                        ForEach(MemoryProfile.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
+                    .pickerStyle(.segmented)
+                    Toggle("自动跳过高内存 Mod", isOn: $settings.skipHeavyMods)
                 } header: {
                     Text("性能与内存")
                 } footer: {
-                    Text("开启后对所有 RPG Maker MV/MZ 游戏缩短图片缓存时间；每个带 ModManager 的游戏启动时会分析各 Mod 的脚本体积以及图片、缓存、画布、文件扫描相关代码量，自动跳过评分达到阈值的高内存 Mod，不依赖固定名单。修改在下次启动游戏时生效；Ren'Py 与后续原生引擎会在后续版本接入。")
+                    VStack(alignment: .leading, spacing: 6) {
+                        switch settings.profile {
+                        case .original:
+                            Text("保留原图与渲染分辨率。内存紧张时减少并发加载，切换场景可能稍慢。")
+                        case .balanced:
+                            Text("部分大图的显示纹理按比例缩小，最长边目标为 2048 像素。")
+                        case .minimum:
+                            Text("逐张加载图片，部分大图的显示纹理最长边目标为 1024 像素，细节可能变模糊。")
+                        }
+                        Text("下次启动 RPG Maker MV/MZ 游戏时生效。跳过 Mod 可能影响存档兼容性，建议先备份。")
+                    }
                 }
 
                 Section("存档安全") {

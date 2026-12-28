@@ -106,7 +106,7 @@ struct PlayerView: View {
     private var gameContent: some View {
         if let url {
             WebView(url: url, controller: webController,
-                    lowMemoryMode: appSettings.lowMemoryMode,
+                    profile: appSettings.profile, skipHeavyMods: appSettings.skipHeavyMods,
                     enableSnapshotHistory: supportsSnapshotHistory)
                 .ignoresSafeArea()
         } else if let errorText {
@@ -270,7 +270,8 @@ enum DebugLog {
 struct WebView: UIViewRepresentable {
     let url: URL
     let controller: WebController
-    let lowMemoryMode: Bool
+    let profile: MemoryProfile
+    let skipHeavyMods: Bool
     let enableSnapshotHistory: Bool
 
     func makeCoordinator() -> Coordinator {
@@ -284,7 +285,7 @@ struct WebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let contentController = WKUserContentController()
-        let flags = WKUserScript(source: "window.__GAMEBOX_LOW_MEMORY__ = \(lowMemoryMode ? "true" : "false");",
+        let flags = WKUserScript(source: "window.__GAMEBOX_PROFILE__ = '\(profile.rawValue)'; window.__GAMEBOX_SKIP_MODS__ = \(skipHeavyMods ? "true" : "false");",
                                  injectionTime: .atDocumentStart,
                                  forMainFrameOnly: true)
         contentController.addUserScript(flags)

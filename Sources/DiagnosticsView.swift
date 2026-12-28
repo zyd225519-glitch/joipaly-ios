@@ -20,7 +20,8 @@ struct DiagnosticsView: View {
                 infoRow("版本", AppInfo.versionLine)
                 infoRow("设备", "\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)")
                 infoRow("游戏数量", "\(store.games.count)")
-                infoRow("低内存安全模式", settings.lowMemoryMode ? "已开启" : "已关闭")
+                infoRow("画质模式", settings.profile.title)
+                infoRow("自动跳过高内存 Mod", settings.skipHeavyMods ? "已开启" : "已关闭")
                 infoRow("日志大小", logSizeText)
                 infoRow("可用空间", freeSpaceText)
             }
@@ -141,7 +142,7 @@ enum DiagnosticsExporter {
         lines.append("Generated: \(Date())")
         lines.append("App: \(AppInfo.versionLine)")
         lines.append("Device: \(UIDevice.current.model) · \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
-        lines.append("Low-memory mode: \(settings.lowMemoryMode ? "on" : "off")")
+        lines.append("Memory profile: \(settings.profile.rawValue), skip heavy mods: \(settings.skipHeavyMods ? "on" : "off")")
         lines.append("Games: \(store.games.count)")
         for game in store.games {
             lines.append("- \(game.name) | engine=\(game.engine) | modCompat=\(game.usesModCompat) | gamepad=\(game.showsAssistGamepad) | entry=\(game.entry)")
