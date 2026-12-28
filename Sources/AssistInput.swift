@@ -299,8 +299,8 @@ final class WebController: ObservableObject, AssistInputSink {
         run("window.__gbSetPaused && window.__gbSetPaused(\(paused ? "true" : "false"));")
     }
 
-    func trimMemory() {
-        run("window.__gbTrimMemory && window.__gbTrimMemory();")
+    func trimMemory(underPressure: Bool = false) {
+        run("window.__gbTrimMemory && window.__gbTrimMemory(\(underPressure ? "true" : "false"));")
     }
 
     func listSnapshots(completion: @escaping ([AssistSnapshotInfo]) -> Void) {

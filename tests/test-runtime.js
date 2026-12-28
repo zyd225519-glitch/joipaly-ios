@@ -87,7 +87,7 @@ function testEngine(engine, mode, limit, ttl, edge) {
   let called = false;
   bitmaps[limit].addLoadListener(() => { called = true; });
   if (engine === 'MV') bitmaps[limit].decode();
-  context.__gbTrimMemory();
+  context.__gbTrimMemory(true);
   assert.equal(evicted, 0);
   assert.equal(cleared, 0);
   assert.equal(collected, 1);
@@ -107,6 +107,7 @@ function testEngine(engine, mode, limit, ttl, edge) {
   assert.equal(evicted, engine === 'MV' ? 1 : 0);
   assert.equal(context.ImageCache.limit, 10000000);
   now = 16000;
+  context.__gbTrimMemory(false);
   for (let i = 0; i < 4; i++) Bitmap.load('new-' + i);
   assert.equal(started, 8 + limit);
   assert.ok(logs.some(message => message.includes('engine=' + engine)));

@@ -42,7 +42,7 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             DebugLog.write("memory warning: trimming image cache")
-            webController.trimMemory()
+            webController.trimMemory(underPressure: true)
             let pressureCode = gb_webkit_memory_pressure(1)
             if let webView = webController.webView {
                 gb_webkit_trim_caches(webView, webView.configuration.processPool, 1)

@@ -40,7 +40,7 @@ targets:
       properties:
         CFBundleDisplayName: GameBox
         CFBundleShortVersionString: "0.4.0"
-        CFBundleVersion: "30"
+        CFBundleVersion: "31"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
@@ -63,7 +63,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.gb.gamebox
         PRODUCT_NAME: GameBox
         MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "30"
+        CURRENT_PROJECT_VERSION: "31"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"

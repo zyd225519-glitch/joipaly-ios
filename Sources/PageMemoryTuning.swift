@@ -227,8 +227,8 @@ enum PageMemoryTuning {
         return imageCleared;
       }
 
-      window.__gbTrimMemory = function () {
-        pressureUntil = Date.now() + 15000;
+      window.__gbTrimMemory = function (underPressure) {
+        if (underPressure) pressureUntil = Date.now() + 15000;
         pendingTrim = !!(loadQueue.length || loadActive.length);
         var imageCleared = !pendingTrim && trimImages();
         var textureGC = false;
