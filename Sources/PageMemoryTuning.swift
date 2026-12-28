@@ -117,12 +117,19 @@ enum PageMemoryTuning {
             if (isDone(entry.bitmap)) return false;
             // Release a stalled slot so unrelated assets can still load.
             if (now - entry.at > 30000) {
-              gbLog('image load slot timed out');
+              gbLog('image load slot timed out ' + String(entry.bitmap._url || '').slice(0,180));
               return false;
             }
             return true;
           });
-          while (loadActive.length < concurrency() && loadQueue.length) {
+          // A missing or stalled request must not block every later bitmap.
+          // Allow at most one extra slot, only while all normal slots are stalled.
+          var slots = concurrency();
+          if (loadQueue.length && loadActive.length === slots &&
+              loadActive.every(function (entry) { return now - entry.at >= 4000; })) {
+            slots++;
+          }
+          while (loadActive.length < slots && loadQueue.length) {
             start(loadQueue.shift());
           }
           if (loadQueue.length || loadActive.length) {

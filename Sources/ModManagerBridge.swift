@@ -169,6 +169,8 @@ enum ModManagerBridge {
   // ---------------------------------------------------------------------------
   var fsState = {
     loaded: false,
+    indexed: false,
+    listed: Object.create(null),
     files: Object.create(null),
     dirs: Object.create(null),
     children: Object.create(null),
@@ -230,13 +232,15 @@ enum ModManagerBridge {
 
   function ensureFS() {
     if (ensureFS.promise) return ensureFS.promise;
-    ensureFS.promise = fetch('__gamebox/fsmanifest')
+    ensureFS.promise = fetch('__gamebox/fsmanifest', { cache: 'no-store' })
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status + ' for __gamebox/fsmanifest');
         return r.json();
       })
       .then(function (list) {
+        if (!Array.isArray(list) || !list.length) throw new Error('empty file index');
         buildFS(list);
+        fsState.indexed = true;
         fsState.loaded = true;
         log('file manifest loaded', list.length, 'files');
       })
@@ -287,6 +291,7 @@ enum ModManagerBridge {
     if (!data) return false;
     ensureDirs(rel);
     fsState.dirs[rel] = true;
+    fsState.listed[rel] = true;
     var kids = childrenOf(rel);
     var i, name, child;
     for (i = 0; i < (data.dirs || []).length; i++) {
@@ -439,7 +444,7 @@ enum ModManagerBridge {
   function readdirSync(p, options) {
     var rel = relFromNode(p);
     if (rel === null) throw makeError('ENOENT', p);
-    if (!fsState.dirs[rel] || !fsState.children[rel]) {
+    if ((!fsState.indexed && !fsState.listed[rel]) || !fsState.dirs[rel] || !fsState.children[rel]) {
       if (!syncListing(rel)) throw makeError('ENOENT', p);
     }
     var kids = fsState.children[rel] || {};

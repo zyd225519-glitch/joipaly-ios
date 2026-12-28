@@ -110,6 +110,10 @@ function testEngine(engine, mode, limit, ttl, edge) {
   context.__gbTrimMemory(false);
   for (let i = 0; i < 4; i++) Bitmap.load('new-' + i);
   assert.equal(started, 8 + limit);
+  now += 4100;
+  tick(50);
+  tick(50);
+  assert.equal(started, 9 + limit, 'one spare slot for a stalled queue');
   assert.ok(logs.some(message => message.includes('engine=' + engine)));
   console.log(engine + ' mode=' + mode + ' passed');
 }
@@ -147,3 +151,40 @@ for (const name of ['PageSnapshotHistory.swift', 'ModManagerBridge.swift', 'Assi
   new vm.Script(source(name));
   console.log(name + ' syntax passed');
 }
+
+async function testFileIndex(hasIndex) {
+  const layer = 'mods/ImagePacks/example/img/pose/layer.png';
+  const dirs = {
+    '': { dirs: ['mods'], files: ['index.html'] },
+    mods: { dirs: ['ImagePacks'], files: [] },
+    'mods/ImagePacks': { dirs: ['example'], files: [] },
+    'mods/ImagePacks/example/img/pose': { dirs: [], files: ['layer.png'] }
+  };
+  let lookups = 0;
+  const context = {
+    console, setTimeout, clearTimeout, TextEncoder, TextDecoder,
+    fetch: async () => ({ok: true, json: async () => hasIndex ? ['index.html', layer] : []}),
+    XMLHttpRequest: class {
+      open(method,url) {this.url=url;}
+      send() {
+        lookups++;
+        const rel = decodeURIComponent(this.url.split('path=')[1]);
+        this.status=200; this.responseText=JSON.stringify(dirs[rel]);
+      }
+    }
+  };
+  context.window=context;
+  vm.createContext(context);
+  vm.runInContext(source('ModManagerBridge.swift'),context);
+  await context.ModManager.loadMods([]);
+  const api=context.__GAMEBOX_FS__;
+  for (const dir of Object.keys(dirs)) {
+    const expected = dirs[dir].dirs.concat(dirs[dir].files).sort();
+    assert.deepEqual(Array.from(api.readdirSync(dir||'.')),expected);
+    assert.deepEqual(Array.from(api.readdirSync(dir||'.')),expected);
+  }
+  assert.equal(api.existsSync(layer),true);
+  assert.equal(lookups,hasIndex?0:4);
+  console.log('manifest populated='+hasIndex+' passed');
+}
+Promise.all([testFileIndex(true),testFileIndex(false)]).catch(e=>{console.error(e);process.exitCode=1;});

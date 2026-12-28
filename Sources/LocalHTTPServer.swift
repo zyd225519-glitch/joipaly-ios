@@ -211,6 +211,7 @@ final class LocalHTTPServer {
         let fileAttrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         guard (fileAttrs?[.type] as? FileAttributeType) == .typeRegular,
               let fileSize = (fileAttrs?[.size] as? NSNumber)?.intValue else {
+            if rel.hasPrefix("img/") { DebugLog.write("HTTP 404 image \(rel.prefix(180))") }
             send(conn, status: "404 Not Found", headers: ["Content-Type": "text/plain"],
                  body: Data("Not Found".utf8), headOnly: method == "HEAD")
             return
@@ -234,6 +235,12 @@ final class LocalHTTPServer {
                 streamRange = parsed
                 status = "206 Partial Content"
             }
+        }
+        // Small assets fit in one bounded response, including after a retry.
+        if streamRange == nil, method == "GET", total <= 256 * 1024,
+           let data = try? Data(contentsOf: fileURL), data.count == total {
+            send(conn, status: status, headers: ["Content-Type": mime], body: data, headOnly: false)
+            return
         }
         let range = streamRange ?? 0..<total
         sendFile(conn,
@@ -314,24 +321,22 @@ final class LocalHTTPServer {
 
     /// Flat list of every file under the web root, used by the browser Node fs shim
     /// for existsSync/readdirSync without one synchronous request per path.
-    /// Use the resolved root and prefetched file metadata to avoid materializing
-    /// a second array of every directory path.
     private func fsManifestJSON() -> Data {
         if let cached = fsManifestCache { return cached }
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        var files: [String] = []
-        if let entries = FileManager.default.enumerator(at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
-            for case let url as URL in entries {
-                guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                      values.isRegularFile == true, values.isSymbolicLink != true,
-                      url.path.hasPrefix(rootPath) else { continue }
-                files.append(String(url.path.dropFirst(rootPath.count)))
+        do {
+            let files = try GameFileManifest.collect(root: root)
+            guard !files.isEmpty else {
+                DebugLog.write("manifest empty; using directory fallback")
+                return Data("[]".utf8)
             }
+            let data = try JSONSerialization.data(withJSONObject: files)
+            DebugLog.write("manifest indexed \(files.count) files")
+            fsManifestCache = data
+            return data
+        } catch {
+            DebugLog.write("manifest scan failed: \(error.localizedDescription)")
+            return Data("[]".utf8)
         }
-        let data = (try? JSONSerialization.data(withJSONObject: files)) ?? Data("[]".utf8)
-        fsManifestCache = data
-        return data
     }
 
     private func confinedURL(relPath: String) -> URL? {
@@ -472,6 +477,16 @@ final class LocalHTTPServer {
         }
         head += "\r\n"
 
+        if body.count <= 256 * 1024 || headOnly {
+            var response = Data(head.utf8)
+            if !headOnly { response.append(body) }
+            conn.send(content: response, contentContext: .finalMessage, isComplete: true,
+                      completion: .contentProcessed { error in
+                if let error = error { DebugLog.write("HTTP send failed: \(error)") }
+                conn.cancel()
+            })
+            return
+        }
         conn.send(content: Data(head.utf8), completion: .contentProcessed { error in
             guard error == nil, !headOnly, !body.isEmpty else {
                 conn.cancel()

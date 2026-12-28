@@ -24,6 +24,11 @@ jobs:
       - name: Test injected runtime scripts
         run: node tests/test-runtime.js
 
+      - name: Test relative file paths
+        run: |
+          swiftc Sources/GameFileManifest.swift tests/ManifestTest.swift -o "$RUNNER_TEMP/test-manifest"
+          "$RUNNER_TEMP/test-manifest"
+
       - name: Cache Ren'Py SDK archives
         id: renpy-cache
         uses: actions/cache@v4
@@ -65,7 +70,7 @@ jobs:
           du -sh renpy_runtime/*
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
