@@ -10,5 +10,7 @@ void gb_sdl_allow_orientations(void);
 int gb_webkit_memory_pressure(int deep);
 void gb_webkit_trim_caches(id webView, id processPool, int clearBackForward);
 void gb_host_release_memory(void);
+uint64_t gb_host_memory_footprint(void);
+uint64_t gb_host_available_memory(void);
 
 #endif

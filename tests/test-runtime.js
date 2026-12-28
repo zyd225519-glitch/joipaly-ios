@@ -258,3 +258,55 @@ async function testAtlasQueue() {
   console.log('atlas decode, compositing and idle render target tests passed');
 }
 testAtlasQueue().catch(e=>{console.error(e);process.exitCode=1;});
+
+function testResourceMaintenance() {
+  let now=0, logs=[], removedMeasures=[], removedMarks=[];
+  function buffer(playing=false, ready=true) {
+    return {_buffer:{length:262144,numberOfChannels:2},_autoPlay:!ready,
+      isReady:()=>ready,isPlaying:()=>playing};
+  }
+  const idle=buffer(), active=buffer(true), pending=buffer(false,false), reserved=buffer();
+  const audio={_audioCacheVoice:{idle,active,pending,reserved},_bgmBuffer:reserved,_seBuffers:[idle,active],
+    createBuffer(name,key){return this._audioCacheVoice[key];}};
+  const performance={getEntriesByType:()=>[{name:'spritesheet load map.json'},{name:'unrelated'}],
+    clearMeasures:name=>removedMeasures.push(name),clearMarks:name=>removedMarks.push(name)};
+  const c={Date:{now:()=>now},AudioManager:audio,Bitmap:{_reuseImages:Array(20).fill({})},
+    URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},performance,
+    setInterval(){return 1;},clearInterval(){},setTimeout(){},
+    webkit:{messageHandlers:{gblog:{postMessage:s=>logs.push(s)}}}};
+  c.window=c;vm.createContext(c);vm.runInContext(source('PageResourceMaintenance.swift'),c);
+  const url=c.URL.createObjectURL({size:1048576});
+  c.__gbMaintainResources(false,true);
+  assert.equal(c.Bitmap._reuseImages.length,8);
+  assert.equal(removedMeasures.length,0);
+  assert.ok(logs.some(s=>s.includes('blobURLs=1 blobMiB~=1')));
+  now=35000;c.__gbMaintainResources(true,false);
+  assert.equal(audio._audioCacheVoice.idle,undefined);
+  assert.equal(audio._audioCacheVoice.active,active);
+  assert.equal(audio._audioCacheVoice.pending,pending);
+  assert.equal(audio._audioCacheVoice.reserved,reserved);
+  assert.ok(removedMeasures.includes('spritesheet load map.json')&&!removedMeasures.includes('unrelated'));
+  assert.ok(removedMarks.includes('load-start-map.json'));
+  c.URL.revokeObjectURL(url);now=71000;c.__gbMaintainResources(true,false);
+  assert.ok(logs.some(s=>s.includes('blobURLs=0')));
+  console.log('resource maintenance protects playing and reserved audio, trims idle cache and measures');
+}
+testResourceMaintenance();
+
+function testPauseLifecycle() {
+  let media={paused:false,pause(){this.paused=true;},play(){this.paused=false;return Promise.resolve();}};
+  class Context {
+    constructor(){this.state='running';}
+    suspend(){this.state='suspended';}
+    resume(){this.state='running';}
+  }
+  const c={AudioContext:Context,document:{querySelectorAll:()=>[media]}};
+  c.window=c;vm.createContext(c);vm.runInContext(source('PageLifecycle.swift'),c);
+  const audio=new c.AudioContext();
+  c.__gbSetPaused(true);c.__gbSetPaused(true);
+  assert.equal(audio.state,'suspended');assert.equal(media.paused,true);
+  c.__gbSetPaused(false);assert.equal(audio.state,'running');assert.equal(media.paused,false);
+  audio.state='closed';assert.equal(c.__gbAudioContextCount(),0);
+  console.log('media lifecycle repeated pause/resume passed');
+}
+testPauseLifecycle();

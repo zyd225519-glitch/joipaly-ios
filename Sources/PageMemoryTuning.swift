@@ -45,7 +45,7 @@ enum PageMemoryTuning {
       }
 
       // FastCutIns supplies explicit group loads and its actor texture cache.
-      var atlasGroups = new Map(), actorCaches = new Set();
+      var atlasGroups = new Map(), actorCaches = new Set(), registeredCaches = new WeakSet();
       var spriteRefs = new WeakMap(), spriteOwners = new WeakMap();
       var atlasLoads = 0, atlasEviction = null, nativeSpriteTracking = false;
 
@@ -93,7 +93,11 @@ enum PageMemoryTuning {
 
       window.__gbFastAtlas = {
         touch: groupTouch,
-        registerCache: function (cache) { actorCaches.add(cache); },
+        registerCache: function (cache) {
+          if (!cache || registeredCaches.has(cache) || typeof WeakRef !== 'function') return;
+          registeredCaches.add(cache);
+          actorCaches.add(new WeakRef(cache));
+        },
         load: async function (assets, path) {
           // A group pending unload must finish before any allocator reuses it.
           if (atlasEviction) await atlasEviction;
@@ -120,6 +124,28 @@ enum PageMemoryTuning {
           }
         }
         return false;
+      }
+
+      function pruneAtlasReferences() {
+        var seen = new Set(), count = 0, pruned = 0;
+        actorCaches.forEach(function (ref) { if (!ref.deref()) actorCaches.delete(ref); });
+        atlasGroups.forEach(function (g) {
+          g.bases.forEach(function (base) {
+            if (seen.has(base)) return;
+            seen.add(base);
+            var refs = spriteRefs.get(base);
+            if (!refs) return;
+            refs.forEach(function (ref) {
+              var sprite = ref.deref();
+              if (!sprite || sprite.destroyed || sprite._destroyed ||
+                  !sprite.texture || sprite.texture.baseTexture !== base) {
+                refs.delete(ref);
+                pruned++;
+              } else count++;
+            });
+          });
+        });
+        if (pruned) gbLog('atlas sprite refs=' + count + ' staleRemoved=' + pruned);
       }
 
       function liveSceneBases() {
@@ -173,7 +199,9 @@ enum PageMemoryTuning {
 
         // The explicit FastCutIns cache can recreate these entries from their
         // original pose when next drawn. Preserve all other cached actor info.
-        actorCaches.forEach(function (cache) {
+        actorCaches.forEach(function (ref) {
+          var cache = ref.deref();
+          if (!cache) { actorCaches.delete(ref); return; }
           cache.forEach(function (infos, id) {
             if (Array.isArray(infos) && infos.some(function (info) {
               return info && info.texture && group.bases.has(info.texture.baseTexture);
@@ -624,7 +652,10 @@ enum PageMemoryTuning {
         } catch (e) {}
         try {
           var freed = trimTemporaryTextures(renderer(), mode === 'minimum' || underPressure || now < pressureUntil);
+          pruneAtlasReferences();
           trimIdleAtlases(underPressure || now < pressureUntil);
+          if (window.__gbMaintainResources) window.__gbMaintainResources(
+            !!underPressure || now < pressureUntil, !!(atlasLoads || atlasActive || atlasJobs.length || atlasEviction));
           if (freed) gbLog('temporary pool releasedMiB~=' + mib(freed));
         } catch (e) {}
         if (stats) gbLog('atlas cache pages=' + stats.atlasPages + ' decodedMiB~=' + mib(stats.atlasBytes) +

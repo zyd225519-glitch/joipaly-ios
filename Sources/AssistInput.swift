@@ -235,6 +235,7 @@ enum AssistInput {
 final class WebController: ObservableObject, AssistInputSink {
     weak var webView: WKWebView?
     private var periodicMemoryTimer: Timer?
+    private var lastHostSample = Date.distantPast
 
     deinit {
         periodicMemoryTimer?.invalidate()
@@ -248,6 +249,10 @@ final class WebController: ObservableObject, AssistInputSink {
                       webView.window != nil, UIApplication.shared.applicationState == .active else { return }
                 self.trimMemory()
                 gb_host_release_memory()
+                if Date().timeIntervalSince(self.lastHostSample) >= 60 {
+                    self.lastHostSample = Date()
+                    DebugLog.write("host memory footprintMiB=\(gb_host_memory_footprint() / 1048576) headroomMiB=\(gb_host_available_memory() / 1048576)")
+                }
             }
             self.periodicMemoryTimer = timer
             RunLoop.main.add(timer, forMode: .common)

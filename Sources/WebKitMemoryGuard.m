@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <malloc/malloc.h>
+#import <mach/mach.h>
+#import <os/proc.h>
 #import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -29,6 +31,18 @@ void gb_webkit_trim_caches(id webView, id processPool, int clearBackForward) {
     }
     GBInvokeVoidSelector(processPool, @"_clearWebProcessCache");
     GBInvokeVoidSelector(processPool, @"_garbageCollectJavaScriptObjectsForTesting");
+}
+
+/// The host process footprint is distinct from WebContent's memory.
+uint64_t gb_host_memory_footprint(void) {
+    task_vm_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t rc = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+    return rc == KERN_SUCCESS ? info.phys_footprint : 0;
+}
+
+uint64_t gb_host_available_memory(void) {
+    return os_proc_available_memory();
 }
 
 /// Release caches owned by the GameBox host process itself.

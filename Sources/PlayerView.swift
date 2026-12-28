@@ -301,6 +301,9 @@ struct WebView: UIViewRepresentable {
                                         injectionTime: .atDocumentStart,
                                         forMainFrameOnly: true)
         contentController.addUserScript(memoryTuning)
+        contentController.addUserScript(WKUserScript(source: PageResourceMaintenance.source,
+                                                      injectionTime: .atDocumentStart,
+                                                      forMainFrameOnly: true))
         if enableSnapshotHistory {
             let history = WKUserScript(source: PageSnapshotHistory.source,
                                        injectionTime: .atDocumentStart,
@@ -403,6 +406,7 @@ struct WebView: UIViewRepresentable {
                 return
             }
             terminationTimes.append(now)
+            DebugLog.write("termination hostFootprintMiB=\(gb_host_memory_footprint() / 1048576) hostHeadroomMiB=\(gb_host_available_memory() / 1048576)")
             DebugLog.write("webContentProcessDidTerminate reloads=\(terminationTimes.count); reloading to title without snapshot restore")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak webView] in
                 guard let webView = webView, webView.navigationDelegate != nil else { return }

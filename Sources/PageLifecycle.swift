@@ -9,6 +9,20 @@ enum PageLifecycle {
   window.__GAMEBOX_LIFECYCLE__ = true;
 
   var contexts = [];
+  var supportsWeakRef = typeof WeakRef === 'function';
+  var isPaused = false;
+
+  function liveContexts() {
+    var live = [];
+    contexts = contexts.filter(function (ref) {
+      var ctx = supportsWeakRef ? ref.deref() : ref;
+      if (!ctx || ctx.state === 'closed') return false;
+      live.push(ctx);
+      return true;
+    });
+    return live;
+  }
+  window.__gbAudioContextCount = function () { return liveContexts().length; };
   var suspendedByUs = [];
   var pausedMedia = [];
 
@@ -16,8 +30,8 @@ enum PageLifecycle {
   if (NativeAudioContext) {
     var TrackedAudioContext = function () {
       var ctx = new NativeAudioContext(...arguments);
-      contexts = contexts.filter(function (old) { return old.state !== 'closed'; });
-      contexts.push(ctx);
+      liveContexts();
+      contexts.push(supportsWeakRef ? new WeakRef(ctx) : ctx);
       return ctx;
     };
     TrackedAudioContext.prototype = NativeAudioContext.prototype;
@@ -28,7 +42,9 @@ enum PageLifecycle {
   }
 
   window.__gbSetPaused = function (paused) {
-    contexts = contexts.filter(function (ctx) { return ctx.state !== 'closed'; });
+    var live = liveContexts();
+    if (isPaused === !!paused) return;
+    isPaused = !!paused;
     if (paused) {
       pausedMedia = [];
       try {
@@ -44,11 +60,11 @@ enum PageLifecycle {
         }
       } catch (e) {}
 
-      for (var j = 0; j < contexts.length; j++) {
+      for (var j = 0; j < live.length; j++) {
         try {
-          if (contexts[j].state === 'running') {
-            contexts[j].suspend();
-            suspendedByUs.push(contexts[j]);
+          if (live[j].state === 'running') {
+            live[j].suspend();
+            suspendedByUs.push(live[j]);
           }
         } catch (e) {}
       }
