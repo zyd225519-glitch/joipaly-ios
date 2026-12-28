@@ -30,6 +30,8 @@ enum PageMemoryTuning {
       var edge = mode === 'minimum' ? 1024 : mode === 'balanced' ? 2048 : 0;
       var pressureUntil = 0;
       var pendingTrim = false;
+      var lastMaintenance = -Infinity;
+      var lastSceneName = '';
 
       function concurrency() {
         return Date.now() < pressureUntil ? 1 : limit;
@@ -139,7 +141,7 @@ enum PageMemoryTuning {
             loadWatchTimer = null;
             if (pendingTrim) {
               pendingTrim = false;
-              gbLog('deferred trim image=' + trimImages());
+              gbLog('deferred trim image=' + trimImages(Date.now() < pressureUntil));
             }
           }
         }
@@ -201,23 +203,78 @@ enum PageMemoryTuning {
             var ttl = mode === 'minimum' ? 15 : mode === 'balanced' ? 30 : 45;
             ImageManager.cache._defaultTtlSeconds =
               Math.min(ImageManager.cache._defaultTtlSeconds, ttl);
+            if (typeof ImageManager.cache.delayCheckTTL === 'number') {
+              ImageManager.cache.delayCheckTTL = Math.min(ImageManager.cache.delayCheckTTL, 10);
+            }
             return true;
           }
         } catch (e) {}
         return false;
       }
 
+      function renderer() {
+        return window.Graphics && (Graphics._renderer || (Graphics._app && Graphics._app.renderer));
+      }
+
+      function imageStats() {
+        var count = 0, bytes = 0, pending = 0, seen = new Set();
+        var im = window.ImageManager;
+        var entries = im && ((im.cache && im.cache._inner) || (im._imageCache && im._imageCache._items));
+        if (entries) Object.keys(entries).forEach(function (key) {
+          var entry = entries[key], bitmap = entry && (entry.item || entry.bitmap);
+          if (!bitmap || seen.has(bitmap)) return;
+          seen.add(bitmap);
+          count++;
+          if (typeof bitmap.isReady === 'function' && !bitmap.isReady()) pending++;
+          // Inspect existing buffers only: accessing Bitmap.canvas can allocate one.
+          var canvasField = Object.getOwnPropertyDescriptor(bitmap, '_canvas');
+          var buffers = [bitmap._image, bitmap.__canvas, canvasField && canvasField.value];
+          var unique = new Set();
+          buffers.forEach(function (buffer) {
+            if (!buffer || unique.has(buffer)) return;
+            unique.add(buffer);
+            bytes += (buffer.naturalWidth || buffer.width || 0) * (buffer.naturalHeight || buffer.height || 0) * 4;
+          });
+        });
+        var r = renderer(), textures = r && r.texture && r.texture.managedTextures;
+        var gpu = 0, uploaded = 0;
+        if (Array.isArray(textures)) textures.forEach(function (t) {
+          if (!t || !t._glTextures || !t._glTextures[r.CONTEXT_UID]) return;
+          uploaded++;
+          gpu += (t.realWidth || t.width || 0) * (t.realHeight || t.height || 0) * 4;
+        });
+        return {count: count, pending: pending, bytes: bytes, gpu: gpu, uploaded: uploaded};
+      }
+
+      function mib(n) { return Math.round(n / 1048576); }
+
       // Called from native when iOS reports memory pressure or the app enters the
       // background. Use the engine's own APIs so active scene objects keep their
       // bitmaps while only cached references and idle GPU textures are released.
-      function trimImages() {
+      function trimImages(underPressure) {
         var imageCleared = false;
         try {
-          if (window.ImageManager && !loadQueue.length && !loadActive.length) {
+          if (window.ImageManager) {
             // MV's eviction routine respects reserved and in-flight images.
             // MZ's clear() destroys bitmaps still used by the current scene.
+            var map = ImageManager.cache;
+            if (map && typeof map.checkTTL === 'function' && map._inner) {
+              tuneImageCacheTTL();
+              var before = Object.keys(map._inner).length;
+              // Shorten the TTL only on ready, unreserved entries, then use the
+              // engine eviction test. Active sprites retain their own references.
+              if (underPressure) Object.keys(map._inner).forEach(function (key) {
+                var entry = map._inner[key];
+                if (entry && !entry.isReserved && entry.item && entry.item.isReady &&
+                    entry.item.isReady() && entry.ttlSeconds > 0) {
+                  entry.ttlSeconds = Math.min(entry.ttlSeconds, 15);
+                }
+              });
+              map.checkTTL();
+              imageCleared = Object.keys(map._inner).length < before;
+            }
             var cache = ImageManager._imageCache;
-            if (cache && typeof cache._truncateCache === 'function') {
+            if (!loadQueue.length && !loadActive.length && cache && typeof cache._truncateCache === 'function') {
               var previous = window.ImageCache && ImageCache.limit;
               if (typeof previous === 'number') {
                 ImageCache.limit = Math.min(previous, mode === 'minimum' ? 1000000 : mode === 'balanced' ? 2000000 : 4000000);
@@ -235,25 +292,50 @@ enum PageMemoryTuning {
       }
 
       window.__gbTrimMemory = function (underPressure) {
-        if (underPressure) pressureUntil = Date.now() + 15000;
+        var now = Date.now();
+        if (underPressure) pressureUntil = now + 15000;
+        if (!underPressure && now - lastMaintenance < 8000) return false;
+        lastMaintenance = now;
+        var stats;
+        try {
+          stats = imageStats();
+          if (stats.bytes + stats.gpu > 384 * 1048576) pressureUntil = now + 15000;
+        } catch (e) {}
         pendingTrim = !!(loadQueue.length || loadActive.length);
-        var imageCleared = !pendingTrim && trimImages();
+        var imageCleared = trimImages(underPressure || Date.now() < pressureUntil);
         var textureGC = false;
         try {
+          var r = renderer();
+          if (r && r.textureGC && typeof r.textureGC.maxIdle === 'number') {
+            // PIXI releases idle GPU allocations; decoded source images stay available.
+            r.textureGC.maxIdle = Math.min(r.textureGC.maxIdle, underPressure ? 60 : 180);
+          }
           if (window.Graphics && typeof Graphics.callGC === 'function') {
             Graphics.callGC();
             textureGC = true;
           } else if (window.Graphics) {
-            var renderer = Graphics._renderer || (Graphics._app && Graphics._app.renderer);
-            if (renderer && renderer.textureGC && typeof renderer.textureGC.run === 'function') {
-              renderer.textureGC.run();
+            if (r && r.textureGC && typeof r.textureGC.run === 'function') {
+              r.textureGC.run();
               textureGC = true;
             }
           }
         } catch (e) {}
+        if (stats) gbLog('sample cache=' + stats.count + ' waiting=' + stats.pending +
+          ' decodedMiB~=' + mib(stats.bytes) + ' gpuMiB~=' + mib(stats.gpu) + ' uploaded=' + stats.uploaded);
         gbLog('trim image=' + imageCleared + ' texture=' + textureGC + ' active=' + loadActive.length + ' queued=' + loadQueue.length + ' pending=' + pendingTrim);
         return imageCleared || textureGC;
       };
+
+      // Page-side maintenance survives SwiftUI appearance/scene lifecycle edge cases.
+      setInterval(function () {
+        if (document.hidden || !window.Graphics || !window.ImageManager) return;
+        var scene = window.SceneManager && SceneManager._scene;
+        if (!scene) return;
+        var name = scene.constructor && scene.constructor.name || '';
+        var changed = name !== lastSceneName;
+        lastSceneName = name;
+        if (changed || Date.now() - lastMaintenance >= 15000) window.__gbTrimMemory(false);
+      }, 5000);
 
       var ttlTimer = setInterval(function () {
         if (tuneImageCacheTTL()) {

@@ -275,7 +275,7 @@ struct WebView: UIViewRepresentable {
     let enableSnapshotHistory: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(controller: controller)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -334,6 +334,7 @@ struct WebView: UIViewRepresentable {
         web.scrollView.backgroundColor = .black
         web.backgroundColor = .black
         controller.webView = web
+        controller.startPeriodicMemoryPressure()
         DebugLog.write("makeUIView url=\(url.absoluteString)")
         web.load(URLRequest(url: url))
         return web
@@ -342,6 +343,10 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        if coordinator.controller?.webView === uiView {
+            coordinator.controller?.stopPeriodicMemoryPressure()
+            coordinator.controller?.webView = nil
+        }
         uiView.stopLoading()
         uiView.navigationDelegate = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "gblog")
@@ -349,7 +354,12 @@ struct WebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        weak var controller: WebController?
         private var terminationTimes: [Date] = []
+
+        init(controller: WebController) {
+            self.controller = controller
+        }
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
@@ -366,6 +376,7 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            controller?.startPeriodicMemoryPressure()
             DebugLog.write("nav finish url=\(webView.url?.absoluteString ?? "nil")")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak webView] in
                 guard let webView = webView, webView.navigationDelegate != nil else { return }

@@ -16,6 +16,7 @@ enum PageLifecycle {
   if (NativeAudioContext) {
     var TrackedAudioContext = function () {
       var ctx = new NativeAudioContext(...arguments);
+      contexts = contexts.filter(function (old) { return old.state !== 'closed'; });
       contexts.push(ctx);
       return ctx;
     };
@@ -27,6 +28,7 @@ enum PageLifecycle {
   }
 
   window.__gbSetPaused = function (paused) {
+    contexts = contexts.filter(function (ctx) { return ctx.state !== 'closed'; });
     if (paused) {
       pausedMedia = [];
       try {

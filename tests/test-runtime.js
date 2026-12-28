@@ -188,3 +188,34 @@ async function testFileIndex(hasIndex) {
   console.log('manifest populated='+hasIndex+' passed');
 }
 Promise.all([testFileIndex(true),testFileIndex(false)]).catch(e=>{console.error(e);process.exitCode=1;});
+
+function testMaintenance() {
+  let now=0, logs=[], intervals=[], trims=0, gc=0;
+  const image={naturalWidth:4096,naturalHeight:4096};
+  const bitmap={_image:image,isReady:()=>true};
+  Object.defineProperty(bitmap,'_canvas',{get(){throw Error('must not allocate canvas')}});
+  const entries = {
+    idle:{item:bitmap,ttlSeconds:45},
+    reserved:{item:bitmap,ttlSeconds:45,isReserved:true},
+    loading:{item:{isReady:()=>false},ttlSeconds:45}
+  };
+  const cache={_inner:entries,_defaultTtlSeconds:200,delayCheckTTL:100,checkTTL(){trims++;}};
+  const textureGC={maxIdle:3600,run(){gc++;}};
+  const renderer={textureGC,CONTEXT_UID:1,texture:{managedTextures:[{realWidth:8192,realHeight:8192,_glTextures:{1:{}}}]}};
+  const c={Date:{now:()=>now},document:{hidden:false},ImageManager:{cache},Graphics:{_renderer:renderer},SceneManager:{_scene:{}},
+    webkit:{messageHandlers:{gblog:{postMessage:s=>logs.push(s)}}},
+    setInterval(fn,delay){intervals.push({fn,delay});return intervals.length;},clearInterval(){},setTimeout(){}};
+  c.window=c;vm.createContext(c);vm.runInContext(source('PageMemoryTuning.swift'),c);
+  const tick=intervals.find(x=>x.delay===5000).fn;
+  tick();assert.equal(trims,1);assert.equal(gc,1);
+  assert.equal(cache.delayCheckTTL,10);assert.equal(textureGC.maxIdle,180);
+  assert.ok(logs.some(s=>s.includes('decodedMiB~=64 gpuMiB~=256 uploaded=1')));
+  now=5000;tick();assert.equal(trims,1);
+  now=15000;tick();assert.equal(trims,2);
+  c.__gbTrimMemory(true);assert.equal(entries.idle.ttlSeconds,15);
+  assert.equal(entries.reserved.ttlSeconds,45);assert.equal(entries.loading.ttlSeconds,45);
+  assert.equal(textureGC.maxIdle,60);
+  c.document.hidden=true;now=40000;tick();assert.equal(trims,3);
+  console.log('page maintenance, idle GPU and protected cache entries passed');
+}
+testMaintenance();
