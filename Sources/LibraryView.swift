@@ -24,7 +24,7 @@ struct LibraryView: View {
                             .foregroundColor(.secondary)
                         Text("还没有游戏")
                             .font(.headline)
-                        Text("导入 RPG Maker MV/MZ、Tyrano、HTML5 或 Ren'Py 游戏的 zip/apk")
+                        Text("导入 RPG Maker XP/VX/VX Ace/MV/MZ、Tyrano、HTML5 或 Ren'Py 游戏的 zip/apk")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -36,7 +36,7 @@ struct LibraryView: View {
                     List {
                         ForEach(store.games) { game in
                             Button {
-                                if game.engine == "renpy" {
+                                if game.isNative {
                                     renpyGameToLaunch = game
                                     showingRenpyAlert = true
                                 } else {
@@ -56,7 +56,7 @@ struct LibraryView: View {
                                 }
                             }
                             .contextMenu {
-                                if game.engine != "renpy" {
+                                if !game.isNative {
                                     Button {
                                         store.setModCompat(game, enabled: !game.usesModCompat)
                                     } label: {
@@ -158,13 +158,13 @@ struct LibraryView: View {
         } message: {
             Text("给这个游戏起个名字")
         }
-        .alert("启动 Ren'Py 游戏", isPresented: $showingRenpyAlert) {
+        .alert("启动原生游戏", isPresented: $showingRenpyAlert) {
             Button("取消", role: .cancel) { renpyGameToLaunch = nil }
             Button("退出并重启") {
-                if let game = renpyGameToLaunch { enterRenpyMode(game) }
+                if let game = renpyGameToLaunch { enterNativeMode(game) }
             }
         } message: {
-            Text("“\(renpyGameTitle)”需要以 Ren'Py 模式重新打开 GameBox。点击“退出并重启”后应用会退出，请手动重新打开 GameBox。")
+            Text("“\(renpyGameTitle)”需要以原生引擎模式重新打开 GameBox。点击“退出并重启”后应用会退出，请手动重新打开 GameBox。")
         }
     }
 
@@ -172,7 +172,28 @@ struct LibraryView: View {
         renpyGameToLaunch?.name ?? "Ren'Py 游戏"
     }
 
-    private func enterRenpyMode(_ game: Game) {
+    private func enterNativeMode(_ game: Game) {
+        if let version = game.rgssVersion {
+            guard #available(iOS 17.0, *) else {
+                importError = "原生 RPG Maker XP/VX/VX Ace 引擎需要 iOS 17 或更新系统"
+                return
+            }
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let prefix = docs.path + "/"
+            let folder = game.entryURL.deletingLastPathComponent().standardizedFileURL.path
+            guard folder.hasPrefix(prefix) else { importError = "游戏目录无效"; return }
+            let target: [String: Any] = ["directory": String(folder.dropFirst(prefix.count)),
+                                         "version": version, "gameID": game.id.uuidString,
+                                         "ini": game.entryURL.lastPathComponent]
+            do {
+                let data = try JSONSerialization.data(withJSONObject: target)
+                try data.write(to: docs.appendingPathComponent("rgss_target.json"), options: .atomic)
+                try Data("1".utf8).write(to: docs.appendingPathComponent("rgss_mode"), options: .atomic)
+                fflush(stdout)
+                exit(0)
+            } catch { importError = error.localizedDescription }
+            return
+        }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let targetPath = game.directory.path
         let docsPath = docs.path.hasSuffix("/") ? docs.path : docs.path + "/"

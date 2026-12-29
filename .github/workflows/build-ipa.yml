@@ -29,6 +29,11 @@ jobs:
           swiftc Sources/GameFileManifest.swift Sources/FastCutInsCompatibility.swift tests/ManifestTest.swift -o "$RUNNER_TEMP/test-manifest"
           "$RUNNER_TEMP/test-manifest"
 
+      - name: Test native RGSS import detection
+        run: |
+          swiftc Sources/RGSSGameLayout.swift tests/RGSSLayoutTest.swift -o "$RUNNER_TEMP/test-rgss"
+          "$RUNNER_TEMP/test-rgss"
+
       - name: Cache Ren'Py SDK archives
         id: renpy-cache
         uses: actions/cache@v4
@@ -69,6 +74,15 @@ jobs:
           cp /tmp/rpy85/renios/renios/prototype/VideoPlayer.m renpy_runtime/objc/
           du -sh renpy_runtime/*
 
+      - name: Cache pinned mkxp-z engine and ANGLE
+        uses: actions/cache@v4
+        with:
+          path: mkxp_runtime/cache
+          key: mkxp-v42-angle-2026-11-19
+
+      - name: Build native RGSS framework
+        run: bash NativeRuntime/build_mkxp.sh
+
       - name: Install XcodeGen
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
@@ -95,6 +109,12 @@ jobs:
           if [ -z "$APP" ]; then echo "no .app found"; ls -R build/Build/Products || true; exit 1; fi
           echo "APP=$APP" >> "$GITHUB_ENV"
           ls -la "$APP"
+          test -f "$APP/Frameworks/RenpyCore.framework/RenpyCore"
+          test -f "$APP/Frameworks/MkxpCore.framework/MkxpCore"
+          test -d "$APP/Frameworks/MkxpCore.framework/Ruby"
+          if otool -L "$APP/GameBox" | grep -E 'RenpyCore|MkxpCore|MetalANGLE'; then
+            echo "Native engine must only load in its selected session"; exit 1
+          fi
 
       - name: Package unsigned IPA
         run: |

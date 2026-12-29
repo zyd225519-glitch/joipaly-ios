@@ -169,7 +169,7 @@ final class NativeAssistOverlayController: NSObject {
 
     @objc private func closeTapped() {
         input.releaseAll()
-        exit(0)
+        gb_native_exit()
     }
 
     @objc private func keyboardTapped() {
@@ -374,7 +374,7 @@ final class NativeAssistOverlayController: NSObject {
                     onRotate: { [weak self] in self?.rotateScreen() },
                     onExit: { [weak self] in
                         self?.input.releaseAll()
-                        exit(0)
+                        gb_native_exit()
                     }
                 )
                 .padding(.top, 64)
@@ -474,6 +474,15 @@ final class RenpyAssistInstaller {
 
     private func resolveGame() -> (GameStore, Game)? {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        if gb_is_rgss_mode() != 0,
+           let data = try? Data(contentsOf: docs.appendingPathComponent("rgss_target.json")),
+           let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let idText = info["gameID"] as? String, let id = UUID(uuidString: idText) {
+            let store = GameStore()
+            if let game = store.games.first(where: { $0.id == id && $0.rgssVersion != nil }) {
+                return (store, game)
+            }
+        }
         let targetFile = docs.appendingPathComponent("renpy_target")
         guard let data = try? Data(contentsOf: targetFile),
               let relative = String(data: data, encoding: .utf8)?

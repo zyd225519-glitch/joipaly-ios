@@ -14,17 +14,20 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-      - path: renpy_runtime/objc
-        includes:
-          - IAPHelper.m
-          - Log.m
-          - VideoPlayer.m
+        excludes: [AssistSDLShim.c]
       - path: renpy_runtime/base
         type: folder
         buildPhase: resources
     dependencies:
       - package: ZIPFoundation
+      - target: RenpyCore
+        link: false
+        embed: true
       - framework: renpy_runtime/Frameworks/MetalANGLE.xcframework
+        link: false
+        embed: true
+      - framework: mkxp_runtime/MkxpCore.xcframework
+        link: false
         embed: true
       - sdk: UIKit.framework
       - sdk: Foundation.framework
@@ -39,8 +42,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: GameBox
-        CFBundleShortVersionString: "0.4.6"
-        CFBundleVersion: "37"
+        CFBundleShortVersionString: "0.4.7"
+        CFBundleVersion: "38"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
@@ -62,8 +65,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gb.gamebox
         PRODUCT_NAME: GameBox
-        MARKETING_VERSION: "0.4.6"
-        CURRENT_PROJECT_VERSION: "37"
+        MARKETING_VERSION: "0.4.7"
+        CURRENT_PROJECT_VERSION: "38"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
@@ -75,6 +78,43 @@ targets:
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
         ENABLE_BITCODE: NO
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+  RenpyCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: NativeRuntime/RenpyEntry.c
+      - path: Sources/AssistSDLShim.c
+      - path: renpy_runtime/objc
+        includes:
+          - IAPHelper.m
+          - Log.m
+          - VideoPlayer.m
+    dependencies:
+      - framework: renpy_runtime/Frameworks/MetalANGLE.xcframework
+        embed: false
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreServices.framework
+      - sdk: GameController.framework
+      - sdk: AudioToolbox.framework
+      - sdk: QuartzCore.framework
+      - sdk: ImageIO.framework
+      - sdk: CoreMotion.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gb.gamebox.renpycore
+        PRODUCT_NAME: RenpyCore
+        GENERATE_INFOPLIST_FILE: YES
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        GCC_SYMBOLS_PRIVATE_EXTERN: NO
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Sources/SDL2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/.."
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(SRCROOT)/renpy_runtime/prebuilt/release"
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(SRCROOT)/renpy_runtime/prebuilt/debug"
         OTHER_LDFLAGS:

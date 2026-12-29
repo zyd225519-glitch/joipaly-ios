@@ -32,9 +32,23 @@ struct Game: Identifiable, Codable, Hashable {
         case "rpgmz": return "RPG Maker MZ"
         case "tyrano": return "TyranoBuilder"
         case "renpy": return "Ren'Py"
+        case "rpgxp": return "RPG Maker XP"
+        case "rpgvx": return "RPG Maker VX"
+        case "rpgvxace": return "RPG Maker VX Ace"
         default: return "HTML5"
         }
     }
+
+    var rgssVersion: Int? {
+        switch engine {
+        case "rpgxp": return 1
+        case "rpgvx": return 2
+        case "rpgvxace": return 3
+        default: return nil
+        }
+    }
+
+    var isNative: Bool { engine == "renpy" || rgssVersion != nil }
 
     /// 入口文件的绝对路径。
     var entryURL: URL {
@@ -59,7 +73,7 @@ struct Game: Identifiable, Codable, Hashable {
 
     /// 是否使用 GameBox 的浏览器版 ModManager 桥（自动识别或用户覆盖）。
     var usesModCompat: Bool {
-        if engine == "renpy" { return false }
+        if isNative { return false }
         if let override = modCompat { return override }
         return supportsModManager
     }

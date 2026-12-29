@@ -16,7 +16,7 @@ enum ImportError: LocalizedError {
         switch self {
         case .notAZip(let p): return "不是有效的压缩包：\(p)"
         case .unzipFailed(let m): return "解压失败：\(m)"
-        case .noIndexHTML: return "包里没找到 index.html，也没有检测到 Ren'Py 游戏数据（RPG Maker MV/MZ、Tyrano、HTML5 或 Ren'Py）"
+        case .noIndexHTML: return "未找到可运行的 HTML5、Ren'Py 或 RPG Maker XP/VX/VX Ace 游戏入口"
         case .noRenpyGame: return "压缩包里有 game/ 目录，但没有找到 Ren'Py 脚本（.rpyc / .rpa）"
         case .notEnoughSpace(let need, let free):
             return String(format: "手机可用空间不足：解压需要约 %.1f GB，当前只有 %.1f GB。请先清理空间再导入。",
@@ -198,11 +198,16 @@ final class GameStore: ObservableObject {
                 return ("game/script.rpyc", "renpy", renpyDest)
             }
 
-            // HTML5 / RPG Maker MV/MZ / Tyrano
+            // RGSS archives can contain auxiliary data with desktop-like extensions.
+            let rgssCandidate = archive.contains { entry in
+                let ext = (entry.path as NSString).pathExtension.lowercased()
+                return ["rxdata", "rvdata", "rvdata2", "rgssad", "rgss2a", "rgss3a"].contains(ext)
+            }
+            // HTML5 / RPG Maker / Tyrano
             try FileManager.default.createDirectory(at: webDest, withIntermediateDirectories: true)
 
             var need: Int64 = 0
-            for entry in archive where entry.type != .symlink && !GameStore.shouldSkip(entry.path) {
+            for entry in archive where entry.type != .symlink && !GameStore.shouldSkip(entry.path, preserveNative: rgssCandidate) {
                 need += Int64(entry.uncompressedSize)
             }
             let attrs = try? FileManager.default.attributesOfFileSystem(forPath: webDest.path)
@@ -213,12 +218,15 @@ final class GameStore: ObservableObject {
             }
 
             do {
-                try GameStore.unzip(archive, to: webDest)
+                try GameStore.unzip(archive, to: webDest, preserveNative: rgssCandidate)
             } catch {
                 try? FileManager.default.removeItem(at: webDest)
                 throw ImportError.unzipFailed(error.localizedDescription)
             }
 
+            if rgssCandidate, let layout = RGSSGameLayout.detect(in: webDest) {
+                return (layout.entry, layout.engine, webDest)
+            }
             guard let entry = GameStore.detectEntry(in: webDest),
                   let engine = GameStore.detectEngine(directory: webDest, entry: entry) else {
                 try? FileManager.default.removeItem(at: webDest)
@@ -227,8 +235,9 @@ final class GameStore: ObservableObject {
             return (entry, engine, webDest)
         }.value
 
-        let port: UInt16? = result.engine == "renpy" ? nil : allocatePort(seed: id)
-        if result.engine != "renpy" && port == nil {
+        let native = ["renpy", "rpgxp", "rpgvx", "rpgvxace"].contains(result.engine)
+        let port: UInt16? = native ? nil : allocatePort(seed: id)
+        if !native && port == nil {
             try? FileManager.default.removeItem(at: result.directory)
             throw ImportError.noAvailablePort
         }
@@ -250,7 +259,7 @@ final class GameStore: ObservableObject {
         for b in seed.uuidString.utf8 {
             h = (h ^ UInt32(b)) &* 16777619
         }
-        let used = Set(games.filter { $0.engine != "renpy" }.map { $0.tcpPort })
+        let used = Set(games.filter { !$0.isNative }.map { $0.tcpPort })
         for i in 0..<18000 {
             let p = UInt16(21000 + Int((h &+ UInt32(i)) % 18000))
             if !used.contains(p) { return p }
@@ -297,9 +306,10 @@ final class GameStore: ObservableObject {
 
     // MARK: - HTML5 解压
 
-    private static func shouldSkip(_ path: String) -> Bool {
+    private static func shouldSkip(_ path: String, preserveNative: Bool = false) -> Bool {
         let lower = path.lowercased()
-        if lower.hasPrefix("/") || lower.split(separator: "/").contains("..") { return true }
+        if lower.hasPrefix("/") || lower.contains("\\") || lower.split(separator: "/").contains("..") { return true }
+        if preserveNative { return (lower as NSString).lastPathComponent == ".ds_store" }
         let last = (lower as NSString).lastPathComponent
         // NW.js 桌面运行时文件，WebView 用不到，跳过可省 ~160MB 并减少解压文件数
         if last.hasSuffix(".dll") || last.hasSuffix(".exe") { return true }
@@ -310,13 +320,13 @@ final class GameStore: ObservableObject {
         return false
     }
 
-    private static func unzip(_ archive: Archive, to dest: URL) throws {
+    private static func unzip(_ archive: Archive, to dest: URL, preserveNative: Bool = false) throws {
         var createdDirectories = Set<URL>()
         for entry in archive where entry.type != .symlink {
             var path = entry.path
             while path.hasPrefix("./") { path.removeFirst(2) }
             if path.isEmpty || path == "." { continue }
-            if shouldSkip(path) { continue }
+            if shouldSkip(path, preserveNative: preserveNative) { continue }
             let out = dest.appendingPathComponent(path)
             if entry.type == .directory {
                 if createdDirectories.insert(out).inserted {

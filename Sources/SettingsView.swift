@@ -47,6 +47,9 @@ struct SettingsView: View {
                 }
 
                 Section("关于") {
+                    Text("mkxp-z-apple-mobile, Copyright (C) 2026 Mateo M.")
+                        .font(.caption)
+                    Link("mkxp-z 原生引擎 · GPLv3 / 源码", destination: URL(string: "https://github.com/mateo-m/mkxp-z-apple-mobile/tree/v42")!)
                     HStack {
                         Text("GameBox")
                         Spacer()
