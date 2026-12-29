@@ -46,6 +46,11 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("RPG Maker 原生引擎") {
+                    Text("支持 XP、VX、VX Ace 的 ZIP 游戏包。若游戏需要额外 RTP 素材，请将合法拥有的对应素材目录放入 GameBox 的 RTP/XP、RTP/VX 或 RTP/VX Ace。原生游戏需要 iOS 17 或更新系统，存档位于各游戏自己的目录。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
                 Section("关于") {
                     Text("mkxp-z-apple-mobile, Copyright (C) 2026 Mateo M.")
                         .font(.caption)

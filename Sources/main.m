@@ -15,12 +15,36 @@ static void (*renpyKey)(int, int, int, int, int);
 static void (*renpyText)(const char *);
 static void (*renpyOrient)(void);
 static int (*rgssRun)(int, char **);
+static void (*dismissError)(void);
+static void (*dismissInfo)(void);
+
+static void presentEngineMessage(const char *message, BOOL error) {
+    NSString *text = message ? [NSString stringWithUTF8String:message] : nil;
+    fprintf(stderr, "GameBox RGSS %s: %s\n", error ? "error" : "message", message ?: "");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        void (*dismiss)(void) = error ? dismissError : dismissInfo;
+        UIViewController *root = UIApplication.sharedApplication.keyWindow.rootViewController;
+        if (!root) {
+            if (dismiss) dismiss();
+            return;
+        }
+        while (root.presentedViewController) root = root.presentedViewController;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:error ? @"RPG Maker 运行错误" : @"游戏提示"
+            message:text ?: @"" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            if (dismiss) dismiss();
+        }]];
+        [root presentViewController:alert animated:YES completion:nil];
+    });
+}
+static void engineError(const char *message, void *unused) { presentEngineMessage(message, YES); }
+static void engineInfo(const char *message, void *unused) { presentEngineMessage(message, NO); }
 
 static void *loadCore(NSString *name) {
     NSString *path = [[NSBundle.mainBundle.privateFrameworksPath
         stringByAppendingPathComponent:[name stringByAppendingString:@".framework"]]
         stringByAppendingPathComponent:name];
-    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!handle) fprintf(stderr, "GameBox runtime load failed: %s\n", dlerror());
     return handle;
 }
@@ -102,6 +126,13 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
     rgssKey = dlsym(runtime, "mkxp_injectKeyEvent");
     rgssText = dlsym(runtime, "mkxp_pushTextInput");
     rgssTerminate = dlsym(runtime, "mkxp_requestTerminate");
+    void (*setErrorCallback)(void (*)(const char *, void *), void *) = dlsym(runtime, "mkxp_setErrorMessageCallback");
+    void (*setInfoCallback)(void (*)(const char *, void *), void *) = dlsym(runtime, "mkxp_setInfoMessageCallback");
+    dismissError = dlsym(runtime, "mkxp_signalErrorDismissed");
+    dismissInfo = dlsym(runtime, "mkxp_signalInfoDismissed");
+    if (!setErrorCallback || !setInfoCallback || !dismissError || !dismissInfo) return -1;
+    setErrorCallback(engineError, NULL);
+    setInfoCallback(engineInfo, NULL);
     if (!run || !rgssRun || !setPath || !setSetting || !setConfig || !setUserData ||
         !rgssKey || !rgssText || !rgssTerminate) return -1;
     NSString *save = [game stringByAppendingPathComponent:@"UserData"];
@@ -110,13 +141,22 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
     // Preserve game config while selecting the matching RGSS interpreter.
     NSMutableDictionary *overlay = [@{@"rgssVersion":version, @"execName":ini.stringByDeletingPathExtension} mutableCopy];
     BOOL isDir = NO;
-    if ([NSFileManager.defaultManager fileExistsAtPath:rtp isDirectory:&isDir] && isDir) {
+    if ([NSFileManager.defaultManager fileExistsAtPath:rtp isDirectory:&isDir] && isDir &&
+        [NSFileManager.defaultManager contentsOfDirectoryAtPath:rtp error:nil].count > 0) {
         overlay[@"RTP"] = @[rtp];
     }
     NSData *config = [NSJSONSerialization dataWithJSONObject:overlay options:0 error:nil];
     if (!config) return -1;
     setConfig([[[NSString alloc] initWithData:config encoding:NSUTF8StringEncoding] UTF8String]);
-    setSetting("rubyVersion", version.intValue <= 2 ? "18" : "19");
+    NSData *gameConfig = [NSData dataWithContentsOfFile:[game stringByAppendingPathComponent:@"mkxp.json"]];
+    NSDictionary *gameOptions = gameConfig ? [NSJSONSerialization JSONObjectWithData:gameConfig options:NSJSONReadingFragmentsAllowed error:nil] : nil;
+    NSString *ruby = version.intValue <= 2 ? @"18" : @"19";
+    if ([gameOptions isKindOfClass:NSDictionary.class]) {
+        id requested = gameOptions[@"rubyVersion"];
+        NSString *value = [requested isKindOfClass:NSNumber.class] ? [requested stringValue] : requested;
+        if ([value isKindOfClass:NSString.class] && [@[@"18",@"19",@"30",@"31"] containsObject:value]) ruby = value;
+    }
+    setSetting("rubyVersion", ruby.UTF8String);
     setUserData(save.fileSystemRepresentation);
     if (setIdentity) setIdentity("GameBox", "0.4.7");
     if (setLog) setLog([[docs stringByAppendingPathComponent:@"rgss-engine.log"] fileSystemRepresentation]);

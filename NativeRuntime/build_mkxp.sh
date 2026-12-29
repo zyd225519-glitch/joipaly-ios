@@ -33,6 +33,10 @@ _mkxp_setDebugLogPath
 _mkxp_injectKeyEvent
 _mkxp_pushTextInput
 _mkxp_requestTerminate
+_mkxp_setErrorMessageCallback
+_mkxp_setInfoMessageCallback
+_mkxp_signalErrorDismissed
+_mkxp_signalInfoDismissed
 SYMBOLS
 for sdk in iphoneos iphonesimulator; do
     fw="$root/$sdk/MkxpCore.framework"

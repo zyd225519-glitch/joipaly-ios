@@ -44,6 +44,10 @@ final class GameStore: ObservableObject {
         indexURL = docs.appendingPathComponent("games.json")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: renpyRoot, withIntermediateDirectories: true)
+        for name in ["XP", "VX", "VX Ace"] {
+            try? FileManager.default.createDirectory(at: docs.appendingPathComponent("RTP").appendingPathComponent(name),
+                                                     withIntermediateDirectories: true)
+        }
         load()
         adoptLegacyRenpyGame()
     }

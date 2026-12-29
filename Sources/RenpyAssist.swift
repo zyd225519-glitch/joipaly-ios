@@ -483,6 +483,7 @@ final class RenpyAssistInstaller {
                 return (store, game)
             }
         }
+        if gb_is_rgss_mode() != 0 { return nil }
         let targetFile = docs.appendingPathComponent("renpy_target")
         guard let data = try? Data(contentsOf: targetFile),
               let relative = String(data: data, encoding: .utf8)?
