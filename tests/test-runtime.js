@@ -266,7 +266,7 @@ function testResourceMaintenance() {
       isReady:()=>ready,isPlaying:()=>playing};
   }
   const idle=buffer(), active=buffer(true), pending=buffer(false,false), reserved=buffer();
-  const audio={_audioCacheVoice:{idle,active,pending,reserved},_bgmBuffer:reserved,_seBuffers:[idle,active],
+  const audio={_audioCacheVoice:{idle,active,pending,reserved},_audioCacheSe:{alias:idle},_bgmBuffer:reserved,_seBuffers:[idle,active],
     createBuffer(name,key){return this._audioCacheVoice[key];}};
   const performance={getEntriesByType:()=>[{name:'spritesheet load map.json'},{name:'unrelated'}],
     clearMeasures:name=>removedMeasures.push(name),clearMarks:name=>removedMarks.push(name)};
@@ -282,6 +282,7 @@ function testResourceMaintenance() {
   assert.ok(logs.some(s=>s.includes('blobURLs=1 blobMiB~=1')));
   now=35000;c.__gbMaintainResources(true,false);
   assert.equal(audio._audioCacheVoice.idle,undefined);
+  assert.equal(audio._audioCacheSe.alias,undefined);
   assert.equal(audio._audioCacheVoice.active,active);
   assert.equal(audio._audioCacheVoice.pending,pending);
   assert.equal(audio._audioCacheVoice.reserved,reserved);

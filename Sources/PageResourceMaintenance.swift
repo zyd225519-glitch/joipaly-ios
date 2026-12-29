@@ -7,7 +7,7 @@ enum PageResourceMaintenance {
 (function () {
   if (window.__gbMaintainResources) return;
   var audioUse = new WeakMap(), blobs = new Map();
-  var lastRun = -Infinity, lastPerf = -Infinity;
+  var lastRun = -Infinity, lastPerf = -Infinity, lastAudio = -Infinity;
   var mode = window.__GAMEBOX_PROFILE__ || 'original';
   function log(s) {
     try { window.webkit.messageHandlers.gblog.postMessage('resources: ' + s); } catch (_) {}
@@ -71,7 +71,7 @@ enum PageResourceMaintenance {
     var a = window.AudioManager;
     if (!a) return {count:0, bytes:0, dropped:0, droppedBytes:0};
     installAudioHooks();
-    var now = Date.now(), protectedBuffers = new Set(), candidates = [], seen = new Set();
+    var now = Date.now(), protectedBuffers = new Set(), candidates = new Map(), seen = new Set();
     var bytes = 0, count = 0, dropped = 0, droppedBytes = 0;
     // Direct manager references include current BGM and reserved sound effects.
     Object.keys(a).forEach(function (key) {
@@ -106,26 +106,30 @@ enum PageResourceMaintenance {
         if (!seen.has(b)) { seen.add(b); count++; bytes += audioBytes(b); }
         if (!audioUse.has(b)) audioUse.set(b, now);
         if (protectedBuffers.has(b) || !canEvict(b)) { mark(b); return; }
-        candidates.push({cache:cache,key:key,buffer:b,at:audioUse.get(b)});
+        if (!candidates.has(b)) candidates.set(b,{buffer:b,at:audioUse.get(b),aliases:[]});
+        candidates.get(b).aliases.push({cache:cache,key:key});
       });
-    });
-    var budget = (mode === 'minimum' ? 40 : mode === 'balanced' ? 64 : 96) * 1048576;
-    var age = pressure ? 30000 : 90000;
-    candidates.sort(function (a,b) { return a.at-b.at; });
-    var droppedSet = new Set();
-    candidates.forEach(function (c) {
-      if (now-c.at < age || (!pressure && bytes-droppedBytes <= budget && now-c.at < 180000)) return;
-      if (c.cache[c.key] !== c.buffer || !canEvict(c.buffer)) return;
-      // Remove the cache owner only. Other components holding this object can
-      // still use it, and createBuffer will recreate it on the next request.
-      delete c.cache[c.key];
-      if (!droppedSet.has(c.buffer)) {
-        droppedSet.add(c.buffer); dropped++; droppedBytes += audioBytes(c.buffer);
-      }
     });
     protectedBuffers.forEach(function (b) {
       if (!seen.has(b)) { seen.add(b); bytes += audioBytes(b); count++; }
     });
+    var budget = (mode === 'minimum' ? 32 : mode === 'balanced' ? 48 : 64) * 1048576;
+    var high = bytes > budget * 1.5;
+    var age = high ? 8000 : pressure || bytes > budget ? 15000 : 45000;
+    var protectedBytes = 0;
+    seen.forEach(function (b) {
+      if (protectedBuffers.has(b) || !canEvict(b)) protectedBytes += audioBytes(b);
+    });
+    Array.from(candidates.values()).sort(function (a,b) { return a.at-b.at; }).forEach(function (c) {
+      if (now-c.at < age || (!pressure && bytes-droppedBytes <= budget && now-c.at < 120000)) return;
+      if (protectedBuffers.has(c.buffer) || !canEvict(c.buffer)) return;
+      if (!c.aliases.every(function (alias) { return alias.cache[alias.key] === c.buffer; })) return;
+      c.aliases.forEach(function (alias) { delete alias.cache[alias.key]; });
+      dropped++; droppedBytes += audioBytes(c.buffer);
+    });
+    if (dropped || high) log('audio budget targetMiB='+Math.round(budget/1048576)+
+      ' protectedMiB~='+Math.round(protectedBytes/1048576)+' remainingMiB~='+Math.round((bytes-droppedBytes)/1048576)+
+      ' evictedBuffers='+dropped+' evictedMiB~='+Math.round(droppedBytes/1048576));
     return {count:count, bytes:bytes, dropped:dropped, droppedBytes:droppedBytes};
   }
 
@@ -155,6 +159,7 @@ enum PageResourceMaintenance {
     lastRun = now;
     try {
       var audio = maintainAudio(pressure);
+      lastAudio = now;
       var pool = window.Bitmap && Bitmap._reuseImages;
       var pooled = 0;
       if (Array.isArray(pool) && pool.length > 8) {
@@ -193,6 +198,11 @@ enum PageResourceMaintenance {
   };
   // Mods may replace the audio functions during startup; observe their final
   // implementation before the game begins, then recheck during maintenance.
+  setInterval(function () {
+    if (document.hidden || Date.now()-lastAudio < 5000) return;
+    lastAudio = Date.now();
+    try { maintainAudio(false); } catch (e) { log('audio maintenance failed '+String(e)); }
+  }, 5000);
   var timer = setInterval(installAudioHooks, 1000);
   setTimeout(function () { clearInterval(timer); }, 30000);
 })();
