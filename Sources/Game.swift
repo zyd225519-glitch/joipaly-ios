@@ -35,6 +35,7 @@ struct Game: Identifiable, Codable, Hashable {
         case "rpgxp": return "RPG Maker XP"
         case "rpgvx": return "RPG Maker VX"
         case "rpgvxace": return "RPG Maker VX Ace"
+        case "unitywin64": return "Unity（Windows x64）"
         default: return "HTML5"
         }
     }
@@ -48,7 +49,7 @@ struct Game: Identifiable, Codable, Hashable {
         }
     }
 
-    var isNative: Bool { engine == "renpy" || rgssVersion != nil }
+    var isNative: Bool { engine == "renpy" || engine == "unitywin64" || rgssVersion != nil }
 
     /// 入口文件的绝对路径。
     var entryURL: URL {

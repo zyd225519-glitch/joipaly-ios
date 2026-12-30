@@ -167,12 +167,21 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
     return run(argc, argv, rgssRun);
 }
 
+extern void gb_prepare_windows_runtime(NSString *docs);
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         NSString *rgssMarker = [docs stringByAppendingPathComponent:@"rgss_mode"];
         NSString *renpyMarker = [docs stringByAppendingPathComponent:@"renpy_mode"];
-        if ([NSFileManager.defaultManager fileExistsAtPath:rgssMarker]) {
+        NSString *windowsMarker = [docs stringByAppendingPathComponent:@"windows_mode"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:windowsMarker]) {
+            [NSFileManager.defaultManager removeItemAtPath:windowsMarker error:nil];
+            redirectLog(docs, @"windows-runtime.log");
+            fprintf(stderr, "\n--- GameBox Windows Unity runtime launch ---\n");
+            gb_prepare_windows_runtime(docs);
+            return UIApplicationMain(argc, argv, nil, @"GBWindowsAppDelegate");
+        } else if ([NSFileManager.defaultManager fileExistsAtPath:rgssMarker]) {
             [NSFileManager.defaultManager removeItemAtPath:rgssMarker error:nil];
             redirectLog(docs, @"rgss-runtime.log");
             if (@available(iOS 17.0, *)) {

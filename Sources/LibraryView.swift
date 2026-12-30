@@ -25,7 +25,7 @@ struct LibraryView: View {
                             .foregroundColor(.secondary)
                         Text("还没有游戏")
                             .font(.headline)
-                        Text("导入 RPG Maker XP/VX/VX Ace/MV/MZ、Tyrano、HTML5 或 Ren'Py 游戏文件夹或 ZIP/APK/7Z/RAR 压缩包")
+                        Text("导入 RPG Maker XP/VX/VX Ace/MV/MZ、Tyrano、HTML5、Ren'Py 或 Windows x64 Unity 游戏文件夹或 ZIP/APK/7Z/RAR 压缩包")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -180,6 +180,27 @@ struct LibraryView: View {
     }
 
     private func enterNativeMode(_ game: Game) {
+        if game.engine == "unitywin64" {
+            guard #available(iOS 18.0, *) else {
+                importError = "Windows Unity 引擎需要 iOS 18 或更新系统"
+                return
+            }
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let base = docs.path + "/"
+            let path = game.directory.standardizedFileURL.path
+            guard path.hasPrefix(base), game.entry.hasPrefix("drive_c/GameBoxGame/") else {
+                importError = "Windows 游戏目录无效"; return
+            }
+            let target = ["prefix": String(path.dropFirst(base.count)), "entry": game.entry]
+            do {
+                let data = try JSONSerialization.data(withJSONObject: target)
+                try data.write(to: docs.appendingPathComponent("windows_target.json"), options: .atomic)
+                try Data("1".utf8).write(to: docs.appendingPathComponent("windows_mode"), options: .atomic)
+                fflush(stdout)
+                exit(0)
+            } catch { importError = error.localizedDescription }
+            return
+        }
         if let version = game.rgssVersion {
             guard #available(iOS 17.0, *) else {
                 importError = "原生 RPG Maker XP/VX/VX Ace 引擎需要 iOS 17 或更新系统"

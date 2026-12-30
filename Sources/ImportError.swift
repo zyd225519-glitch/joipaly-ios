@@ -2,6 +2,7 @@ import Foundation
 
 /// 导入结果：成功 / 失败原因。
 enum ImportError: LocalizedError {
+    case unsupportedUnity
     case passwordRequired
     case wrongPassword
     case notAZip(String)
@@ -15,6 +16,7 @@ enum ImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .unsupportedUnity: return "暂时仅支持包含 64 位 UnityPlayer.dll、对应 EXE 和 _Data 目录的 Windows Unity 游戏。"
         case .passwordRequired: return "此压缩包需要解压密码。"
         case .wrongPassword: return "密码不正确或加密数据损坏，请重新输入。"
         case .notAZip(let p): return "不是有效的压缩包：\(p)"

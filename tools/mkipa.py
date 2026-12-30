@@ -128,6 +128,18 @@ def build_ipa(app: str, out: str, set_bundle_id: str | None = None) -> str:
                     continue
                 src = os.path.join(root, name)
                 rel = os.path.relpath(src, staging).replace(os.sep, "/")
+                # Windows ARM64EC Wine modules link to sibling ARM64 files.
+                # Preserve these known bundle links as the upstream IPA does.
+                if os.path.islink(src) and "/arm64ec-windows/" in rel:
+                    link = os.readlink(src)
+                    if os.path.isabs(link) or not os.path.realpath(src).startswith(payload_app + os.sep):
+                        die(f"Unsafe Windows runtime link: {rel}")
+                    zi = zipfile.ZipInfo(rel)
+                    zi.create_system = 3
+                    zi.external_attr = (0o120777 & 0xFFFF) << 16
+                    z.writestr(zi, link.encode("utf-8"))
+                    count += 1
+                    continue
                 st = os.stat(src)
                 zi = zipfile.ZipInfo.from_file(src, rel)
                 zi.external_attr = (0o100644 & 0xFFFF) << 16

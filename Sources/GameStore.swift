@@ -186,11 +186,12 @@ final class GameStore: ObservableObject {
                 let ext = (entry.path as NSString).pathExtension.lowercased()
                 return ["rxdata", "rvdata", "rvdata2", "rgssad", "rgss2a", "rgss3a"].contains(ext)
             }
+            let unityCandidate = UnityWindowsLayout.isCandidate(archive.lazy.filter { $0.type != .symlink }.map { $0.path })
             // HTML5 / RPG Maker / Tyrano
             try FileManager.default.createDirectory(at: webDest, withIntermediateDirectories: true)
 
             var need: Int64 = 0
-            for entry in archive where entry.type != .symlink && !GameStore.shouldSkip(entry.path, preserveNative: rgssCandidate) {
+            for entry in archive where entry.type != .symlink && !GameStore.shouldSkip(entry.path, preserveNative: rgssCandidate || unityCandidate) {
                 need += Int64(entry.uncompressedSize)
             }
             let attrs = try? FileManager.default.attributesOfFileSystem(forPath: webDest.path)
@@ -201,7 +202,7 @@ final class GameStore: ObservableObject {
             }
 
             do {
-                try GameStore.unzip(archive, to: webDest, preserveNative: rgssCandidate)
+                try GameStore.unzip(archive, to: webDest, preserveNative: rgssCandidate || unityCandidate)
             } catch {
                 try? FileManager.default.removeItem(at: webDest)
                 throw ImportError.unzipFailed(error.localizedDescription)
@@ -209,6 +210,15 @@ final class GameStore: ObservableObject {
 
             if rgssCandidate, let layout = RGSSGameLayout.detect(in: webDest) {
                 return (layout.entry, layout.engine, webDest)
+            }
+            if unityCandidate {
+                if let layout = UnityWindowsLayout.detect(in: webDest) {
+                    return try GameStore.prepareWindowsGame(in: webDest, to: webDest, layout: layout)
+                }
+                if GameStore.detectEntry(in: webDest) == nil {
+                    try? FileManager.default.removeItem(at: webDest)
+                    throw ImportError.unsupportedUnity
+                }
             }
             guard let entry = GameStore.detectEntry(in: webDest),
                   let engine = GameStore.detectEngine(directory: webDest, entry: entry) else {
@@ -218,7 +228,7 @@ final class GameStore: ObservableObject {
             return (entry, engine, webDest)
         }.value
 
-        let native = ["renpy", "rpgxp", "rpgvx", "rpgvxace"].contains(result.engine)
+        let native = ["renpy", "rpgxp", "rpgvx", "rpgvxace", "unitywin64"].contains(result.engine)
         let port: UInt16? = native ? nil : allocatePort(seed: id)
         if !native && port == nil {
             try? FileManager.default.removeItem(at: result.directory)
@@ -268,6 +278,12 @@ final class GameStore: ObservableObject {
                 try fm.moveItem(at: staging, to: webDest)
                 return (layout.entry, layout.engine, webDest)
             }
+            if let layout = UnityWindowsLayout.detect(in: staging) {
+                return try prepareWindowsGame(in: staging, to: webDest, layout: layout)
+            }
+            if UnityWindowsLayout.isCandidate(paths), detectEntry(in: staging) == nil {
+                throw ImportError.unsupportedUnity
+            }
             guard let entry = detectEntry(in: staging),
                   let engine = detectEngine(directory: staging, entry: entry) else {
                 throw ImportError.noIndexHTML
@@ -277,6 +293,27 @@ final class GameStore: ObservableObject {
         } catch {
             try? fm.removeItem(at: webDest)
             try? fm.removeItem(at: renpyDest)
+            throw error
+        }
+    }
+
+    /// Put imported Windows game files directly into their own persistent Wine
+    /// prefix; no duplicate game directory is required when starting the engine.
+    private static func prepareWindowsGame(in source: URL, to destination: URL,
+                                           layout: UnityWindowsLayout) throws
+        -> (entry: String, engine: String, directory: URL) {
+        let fm = FileManager.default
+        let holding = destination.deletingLastPathComponent()
+            .appendingPathComponent(".win-import-" + destination.lastPathComponent)
+        let gamePath = "drive_c/GameBoxGame"
+        defer { try? fm.removeItem(at: holding) }
+        do {
+            try fm.moveItem(at: source, to: holding)
+            try fm.createDirectory(at: destination.appendingPathComponent("drive_c"), withIntermediateDirectories: true)
+            try fm.moveItem(at: holding, to: destination.appendingPathComponent(gamePath))
+            return (gamePath + "/" + layout.entry, "unitywin64", destination)
+        } catch {
+            try? fm.removeItem(at: destination)
             throw error
         }
     }

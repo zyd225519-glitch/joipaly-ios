@@ -34,6 +34,11 @@ jobs:
           swiftc Sources/RGSSGameLayout.swift tests/RGSSLayoutTest.swift -o "$RUNNER_TEMP/test-rgss"
           "$RUNNER_TEMP/test-rgss"
 
+      - name: Test Windows Unity x64 import detection
+        run: |
+          swiftc Sources/UnityWindowsLayout.swift tests/UnityLayoutTest.swift -o "$RUNNER_TEMP/test-unity"
+          "$RUNNER_TEMP/test-unity"
+
       - name: Restore Ren'Py SDK archives
         id: renpy-cache
         uses: actions/cache/restore@v4
@@ -139,6 +144,26 @@ jobs:
           test -d "$APP/Frameworks/MkxpCore.framework/Ruby"
           if otool -L "$APP/GameBox" | grep -E 'RenpyCore|MkxpCore|MetalANGLE'; then
             echo "Native engine must only load in its selected session"; exit 1
+          fi
+
+      - name: Restore pinned Windows runtime
+        uses: actions/cache@v4
+        with:
+          path: /tmp/gamebox-iridium-0.2.0.ipa
+          key: gamebox-iridium-v020-1934922a
+
+      - name: Stage Windows Unity engine
+        run: |
+          set -euo pipefail
+          if [ ! -f /tmp/gamebox-iridium-0.2.0.ipa ]; then
+            curl -fSL --retry 3 -o /tmp/gamebox-iridium-0.2.0.ipa https://github.com/intraducine/iridium/releases/download/v0.2.0/Iridium-unsigned.ipa
+          fi
+          python3 tools/stage_windows_runtime.py /tmp/gamebox-iridium-0.2.0.ipa "$APP"
+          test -f "$APP/Frameworks/MadeiraNative.framework/MadeiraNative"
+          xcrun vtool -show-build "$APP/Frameworks/MadeiraNative.framework/MadeiraNative"
+          if otool -L "$APP/GameBox" | grep MadeiraNative; then
+            echo "Windows core must only load when selected"
+            exit 1
           fi
 
       - name: Package unsigned IPA
