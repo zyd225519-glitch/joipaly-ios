@@ -201,8 +201,10 @@ enum GameArchive {
 
     static func filePaths(in root: URL) throws -> [String] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let prefix = canonicalRoot.path + "/"
         var failure: Error?
-        guard let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+        guard let entries = FileManager.default.enumerator(at: canonicalRoot, includingPropertiesForKeys: Array(keys),
                                                            options: [], errorHandler: { _, error in
             failure = error
             return false
@@ -211,7 +213,11 @@ enum GameArchive {
         for case let url as URL in entries {
             let values = try url.resourceValues(forKeys: keys)
             guard values.isSymbolicLink != true else { throw ImportError.unzipFailed("游戏目录包含符号链接") }
-            if values.isRegularFile == true { paths.append(String(url.path.dropFirst(root.path.count + 1))) }
+            if values.isRegularFile == true {
+                let path = url.standardizedFileURL.path
+                guard path.hasPrefix(prefix) else { throw ImportError.unzipFailed("游戏目录路径无效") }
+                paths.append(String(path.dropFirst(prefix.count)))
+            }
         }
         if let failure { throw failure }
         return paths

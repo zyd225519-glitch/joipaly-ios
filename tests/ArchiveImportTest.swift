@@ -1,10 +1,12 @@
 import Foundation
+import Darwin
 
 @main
 struct ArchiveImportTest {
     private static let password = "GBfixture42"
 
     static func main() throws {
+        setbuf(stdout, nil)
         let fm = FileManager.default
         let fixtures = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -12,6 +14,7 @@ struct ArchiveImportTest {
         defer { try? fm.removeItem(at: temp) }
 
         for name in ["aes.zip", "headers.7z", "headers.rar"] {
+            print("Testing encrypted archive: \(name)")
             let source = fixtures.appendingPathComponent(name)
             guard GameArchive.requiresAlternateExtraction(source) else {
                 fatalError("Encrypted archive not detected: \(name)")
