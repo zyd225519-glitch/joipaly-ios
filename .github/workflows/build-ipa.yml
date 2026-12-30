@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -315,3 +315,4 @@ jobs:
             dist/gb_modplay.log
             dist/gb_mod_debug.log
             dist/gb_sim_log.txt
+
