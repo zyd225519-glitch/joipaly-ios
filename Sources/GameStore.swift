@@ -3,6 +3,8 @@ import ZIPFoundation
 
 /// 导入结果：成功 / 失败原因。
 enum ImportError: LocalizedError {
+    case passwordRequired
+    case wrongPassword
     case notAZip(String)
     case unzipFailed(String)
     case noIndexHTML
@@ -14,6 +16,8 @@ enum ImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .passwordRequired: return "此压缩包需要解压密码。"
+        case .wrongPassword: return "密码不正确或加密数据损坏，请重新输入。"
         case .notAZip(let p): return "不是有效的压缩包：\(p)"
         case .unzipFailed(let m): return "解压失败：\(m)"
         case .noIndexHTML: return "未找到可运行的 HTML5、Ren'Py 或 RPG Maker XP/VX/VX Ace 游戏入口"
@@ -44,6 +48,7 @@ final class GameStore: ObservableObject {
         indexURL = docs.appendingPathComponent("games.json")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: renpyRoot, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: docs.appendingPathComponent("Import"), withIntermediateDirectories: true)
         for name in ["XP", "VX", "VX Ace"] {
             try? FileManager.default.createDirectory(at: docs.appendingPathComponent("RTP").appendingPathComponent(name),
                                                      withIntermediateDirectories: true)
@@ -153,7 +158,7 @@ final class GameStore: ObservableObject {
     // MARK: - 导入（解压在后台线程，避免大包卡死 UI）
 
     @MainActor
-    func importArchiveAsync(from url: URL, displayName: String) async throws -> Game {
+    func importArchiveAsync(from url: URL, displayName: String, password: String? = nil) async throws -> Game {
         guard !isImporting else { throw ImportError.importInProgress }
         isImporting = true
         defer { isImporting = false }
@@ -161,10 +166,15 @@ final class GameStore: ObservableObject {
         let id = UUID()
         let webDest = root.appendingPathComponent(id.uuidString, isDirectory: true)
         let renpyDest = renpyRoot.appendingPathComponent(id.uuidString, isDirectory: true)
-        var name = (displayName as NSString).deletingPathExtension
+        let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        var name = isFolder ? displayName : (displayName as NSString).deletingPathExtension
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = "Game" }
 
         let result: (entry: String, engine: String, directory: URL) = try await Task.detached(priority: .userInitiated) {
+            if isFolder || GameArchive.requiresAlternateExtraction(url) {
+                return try GameStore.importExpandedItem(url, isFolder: isFolder, password: password,
+                                                       webDest: webDest, renpyDest: renpyDest)
+            }
             let archive: Archive
             do {
                 archive = try Archive(url: url, accessMode: .read)
@@ -256,6 +266,50 @@ final class GameStore: ObservableObject {
         }
         games = updated
         return game
+    }
+
+    /// Staged extraction uses the same engine detection as ordinary ZIP import.
+    private static func importExpandedItem(_ source: URL, isFolder: Bool, password: String?,
+                                           webDest: URL, renpyDest: URL) throws
+        -> (entry: String, engine: String, directory: URL) {
+        let fm = FileManager.default
+        let staging = webDest.deletingLastPathComponent().appendingPathComponent(".import-" + webDest.lastPathComponent)
+        defer { try? fm.removeItem(at: staging) }
+        do {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            if isFolder {
+                try GameArchive.copyFolder(source, to: staging)
+            } else {
+                try GameArchive.extract(source, to: staging, password: password)
+            }
+            let paths = try GameArchive.filePaths(in: staging)
+            if let layout = detectRenpyPaths(paths) {
+                let gameDir = renpyDest.appendingPathComponent("game", isDirectory: true)
+                try fm.createDirectory(at: gameDir, withIntermediateDirectories: true)
+                for path in paths {
+                    guard let relative = renpyRelativePath(path, layout: layout) else { continue }
+                    let destination = gameDir.appendingPathComponent(relative)
+                    try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: staging.appendingPathComponent(path), to: destination)
+                }
+                guard hasRenpyScripts(gameDir) else { throw ImportError.noRenpyGame }
+                return ("game/script.rpyc", "renpy", renpyDest)
+            }
+            if let layout = RGSSGameLayout.detect(in: staging) {
+                try fm.moveItem(at: staging, to: webDest)
+                return (layout.entry, layout.engine, webDest)
+            }
+            guard let entry = detectEntry(in: staging),
+                  let engine = detectEngine(directory: staging, entry: entry) else {
+                throw ImportError.noIndexHTML
+            }
+            try fm.moveItem(at: staging, to: webDest)
+            return (entry, engine, webDest)
+        } catch {
+            try? fm.removeItem(at: webDest)
+            try? fm.removeItem(at: renpyDest)
+            throw error
+        }
     }
 
     private func allocatePort(seed: UUID) -> UInt16? {
@@ -365,11 +419,15 @@ final class GameStore: ObservableObject {
     ///  game/ 或 <任意顶级目录>/game/ （PC zip）
     /// 只接受其下至少含一个 .rpyc / .rpa / .rpymc 的候选项。
     private static func detectRenpyLayout(_ archive: Archive) -> RenpyLayout? {
+        detectRenpyPaths(archive.lazy.filter { $0.type != .symlink }.map { $0.path })
+    }
+
+    private static func detectRenpyPaths<S: Sequence>(_ paths: S) -> RenpyLayout? where S.Element == String {
         var candidates: [String: (layout: RenpyLayout, score: Int)] = [:]
         var scriptPrefixes = Set<String>()
 
-        for entry in archive where entry.type != .symlink {
-            let p = normalizeZipPath(entry.path)
+        for path in paths {
+            let p = normalizeZipPath(path)
             let lower = p.lowercased()
             var found: (prefix: String, stripX: Bool, score: Int)? = nil
 

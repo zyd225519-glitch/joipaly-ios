@@ -2,12 +2,21 @@ name: GameBox
 options:
   bundleIdPrefix: com.gb
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "15.5"
   createIntermediateGroups: true
 packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19
+  ZipArchive:
+    url: https://github.com/ZipArchive/ZipArchive
+    exactVersion: 2.6.0
+  PLzmaSDK:
+    url: https://github.com/OlehKulykov/PLzmaSDK
+    exactVersion: 1.6.1
+  Unrar:
+    url: https://github.com/mtgto/Unrar.swift
+    exactVersion: 0.6.0
 targets:
   GameBox:
     type: application
@@ -20,6 +29,9 @@ targets:
         buildPhase: resources
     dependencies:
       - package: ZIPFoundation
+      - package: ZipArchive
+      - package: PLzmaSDK
+      - package: Unrar
       - target: RenpyCore
         link: false
         embed: true
@@ -42,8 +54,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: GameBox
-        CFBundleShortVersionString: "0.4.7"
-        CFBundleVersion: "38"
+        CFBundleShortVersionString: "0.4.9"
+        CFBundleVersion: "40"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
@@ -65,11 +77,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gb.gamebox
         PRODUCT_NAME: GameBox
-        MARKETING_VERSION: "0.4.7"
-        CURRENT_PROJECT_VERSION: "38"
+        MARKETING_VERSION: "0.4.9"
+        CURRENT_PROJECT_VERSION: "40"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
-        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.5"
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/Sources/SDL2"
@@ -107,7 +119,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.gb.gamebox.renpycore
         PRODUCT_NAME: RenpyCore
         GENERATE_INFOPLIST_FILE: YES
-        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.5"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO

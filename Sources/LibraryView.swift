@@ -6,6 +6,7 @@ struct LibraryView: View {
     @EnvironmentObject var store: GameStore
 
     @State private var importing = false
+    @StateObject private var importFlow = GameImportFlow()
     @State private var importError: String?
     @State private var playing: Game?
     @State private var renaming: Game?
@@ -24,7 +25,7 @@ struct LibraryView: View {
                             .foregroundColor(.secondary)
                         Text("还没有游戏")
                             .font(.headline)
-                        Text("导入 RPG Maker XP/VX/VX Ace/MV/MZ、Tyrano、HTML5 或 Ren'Py 游戏的 zip/apk")
+                        Text("导入 RPG Maker XP/VX/VX Ace/MV/MZ、Tyrano、HTML5 或 Ren'Py 游戏文件夹或 ZIP/APK/7Z/RAR 压缩包")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
@@ -119,7 +120,7 @@ struct LibraryView: View {
             }
         }
         .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [.item],
+                      allowedContentTypes: [.item, .folder],
                       allowsMultipleSelection: false) { result in
             handleImport(result)
         }
@@ -143,6 +144,12 @@ struct LibraryView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(importError ?? "")
+        }
+        .sheet(item: $importFlow.request) { request in
+            GameImportPasswordView(flow: importFlow, store: store, request: request, onSuccess: {})
+        }
+        .onReceive(importFlow.$error) { error in
+            if let error { importError = error; importFlow.error = nil }
         }
         .fullScreenCover(item: $playing) { game in
             PlayerView(game: game, store: store)
@@ -207,15 +214,7 @@ struct LibraryView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         do {
             guard let url = try result.get().first else { return }
-            let accessing = url.startAccessingSecurityScopedResource()
-            Task {
-                do {
-                    _ = try await store.importArchiveAsync(from: url, displayName: url.lastPathComponent)
-                } catch {
-                    importError = error.localizedDescription
-                }
-                if accessing { url.stopAccessingSecurityScopedResource() }
-            }
+            importFlow.begin(url, store: store, onSuccess: {})
         } catch {
             importError = error.localizedDescription
         }
