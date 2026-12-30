@@ -132,7 +132,7 @@ def build_ipa(app: str, out: str, set_bundle_id: str | None = None) -> str:
                 # Preserve these known bundle links as the upstream IPA does.
                 if os.path.islink(src) and "/arm64ec-windows/" in rel:
                     link = os.readlink(src)
-                    if os.path.isabs(link) or not os.path.realpath(src).startswith(payload_app + os.sep):
+                    if os.path.isabs(link) or not os.path.realpath(src).startswith(os.path.realpath(payload_app) + os.sep):
                         die(f"Unsafe Windows runtime link: {rel}")
                     zi = zipfile.ZipInfo(rel)
                     zi.create_system = 3

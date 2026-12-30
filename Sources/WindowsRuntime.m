@@ -6,6 +6,9 @@
 #import <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 // The pinned Iridium 0.2.0 MadeiraNative framework is loaded only in this mode.
 // The upstream public ABI and initialization sequence are documented in

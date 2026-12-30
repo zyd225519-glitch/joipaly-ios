@@ -86,14 +86,22 @@ jobs:
           cp /tmp/rpy85/renios/renios/prototype/VideoPlayer.m renpy_runtime/objc/
           du -sh renpy_runtime/*
 
-      - name: Cache pinned mkxp-z engine and ANGLE
-        uses: actions/cache@v4
+      - name: Restore pinned mkxp-z engine and ANGLE
+        id: mkxp-cache
+        uses: actions/cache/restore@v4
         with:
           path: mkxp_runtime/cache
           key: mkxp-v42-angle-2026-11-19
 
       - name: Build native RGSS framework
         run: bash NativeRuntime/build_mkxp.sh
+
+      - name: Save pinned mkxp-z engine and ANGLE
+        if: steps.mkxp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: mkxp_runtime/cache
+          key: mkxp-v42-angle-2026-11-19
 
       - name: Install XcodeGen
         run: |
@@ -147,7 +155,8 @@ jobs:
           fi
 
       - name: Restore pinned Windows runtime
-        uses: actions/cache@v4
+        id: windows-cache
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/gamebox-iridium-0.2.0.ipa
           key: gamebox-iridium-v020-1934922a
@@ -165,6 +174,13 @@ jobs:
             echo "Windows core must only load when selected"
             exit 1
           fi
+
+      - name: Save pinned Windows runtime
+        if: steps.windows-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/gamebox-iridium-0.2.0.ipa
+          key: gamebox-iridium-v020-1934922a
 
       - name: Package unsigned IPA
         run: |
