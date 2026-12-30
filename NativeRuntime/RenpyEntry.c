@@ -5,6 +5,7 @@
 int launcher_main(int argc, char **argv);
 int SDL_UIKitRunApp(int argc, char **argv, int (*mainFunction)(int, char **));
 void gb_sdl_allow_orientations(void);
+void gb_shared_sdl_set_event_pump(int enabled);
 
 int gb_renpy_run(int argc, char **argv) {
     gb_sdl_allow_orientations();
@@ -16,10 +17,10 @@ int gb_renpy_run(int argc, char **argv) {
 int gb_renpy_run_embedded(int argc, char **argv) {
     gb_sdl_allow_orientations();
     SDL_SetMainReady();
-    SDL_iPhoneSetEventPump(SDL_TRUE);
+    gb_shared_sdl_set_event_pump(SDL_TRUE);
     int status = launcher_main(argc, argv);
     SDL_Quit();
-    SDL_iPhoneSetEventPump(SDL_FALSE);
+    gb_shared_sdl_set_event_pump(SDL_FALSE);
     return status;
 }
 

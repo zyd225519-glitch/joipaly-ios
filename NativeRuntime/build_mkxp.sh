@@ -43,6 +43,8 @@ for sdk in iphoneos iphonesimulator; do
     target="arm64-apple-ios17.0"
     if [ "$sdk" = iphonesimulator ]; then target="$target-simulator"; fi
     sysroot="$(xcrun --sdk "$sdk" --show-sdk-path)"
+    xcrun --sdk "$sdk" clang -target "$target" -isysroot "$sysroot" \
+        -c "$PWD/NativeRuntime/MkxpSDLBridge.c" -o "$root/$sdk/mkxp-sdl-bridge.o"
     (
         cd "$root/engine/$sdk"
         # LINK is a fixed, checksum-verified release file from the upstream engine.
@@ -52,7 +54,7 @@ for sdk in iphoneos iphonesimulator; do
           -install_name @rpath/MkxpCore.framework/MkxpCore \
           -Wl,-exported_symbols_list,"$root/exports.txt" \
           -F"$root/$sdk" -framework SDLHost -rpath @loader_path/.. \
-          -L"$root/angle/$sdk/lib" $flags \
+          -L"$root/angle/$sdk/lib" "$root/$sdk/mkxp-sdl-bridge.o" $flags \
           -o "$fw/MkxpCore"
     )
     cp -R "$root/engine/assets" "$fw/Assets.bundle"

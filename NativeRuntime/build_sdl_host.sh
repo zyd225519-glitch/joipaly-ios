@@ -33,11 +33,15 @@ PY
         xcrun ar -d "$sdl" SDL_hidapi.o
         xcrun ranlib "$sdl"
     fi
+    # Bridge private SDL lifecycle functions from inside their own image.
+    xcrun --sdk "$sdk" clang -target "$target" -fobjc-arc \
+        -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
+        -c "$PWD/NativeRuntime/SDLHostBridge.m" -o "$root/$sdk/sdl-host-bridge.o"
     # The SDK's SDL includes Ren'Py's ANGLE compatibility changes.
     xcrun --sdk "$sdk" clang++ -dynamiclib -target "$target" \
         -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
         -install_name @rpath/SDLHost.framework/SDLHost \
-        -Wl,-force_load,"$sdl" \
+        -Wl,-force_load,"$sdl" "$root/$sdk/sdl-host-bridge.o" \
         -F"$angle" -framework MetalANGLE -framework Foundation -framework UIKit \
         -framework CoreGraphics -framework CoreServices -framework CoreVideo \
         -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
