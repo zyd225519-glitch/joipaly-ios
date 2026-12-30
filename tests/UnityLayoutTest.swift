@@ -1,8 +1,10 @@
 import Foundation
+import Darwin
 
 @main
 struct UnityLayoutTest {
     static func main() throws {
+        setbuf(stdout, nil)
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
@@ -21,7 +23,11 @@ struct UnityLayoutTest {
         }
         try pe(true, true).write(to: folder.appendingPathComponent("UnityPlayer.dll"))
         try pe(false, true).write(to: folder.appendingPathComponent("Sample.exe"))
-        precondition(UnityWindowsLayout.detect(in: root)?.entry == "Nested/Unity/Sample.exe")
+        precondition(UnityWindowsLayout.isAMD64PE(folder.appendingPathComponent("UnityPlayer.dll"), library: true), "x64 DLL header detection")
+        precondition(UnityWindowsLayout.isAMD64PE(folder.appendingPathComponent("Sample.exe"), library: false), "x64 EXE header detection")
+        let detected = UnityWindowsLayout.detect(in: root)?.entry
+        print("Unity fixture entry:", detected ?? "(none)")
+        precondition(detected == "Nested/Unity/Sample.exe")
         try pe(false, false).write(to: folder.appendingPathComponent("Sample.exe"))
         precondition(UnityWindowsLayout.detect(in: root) == nil)
         try pe(false, true).write(to: folder.appendingPathComponent("Sample.exe"))

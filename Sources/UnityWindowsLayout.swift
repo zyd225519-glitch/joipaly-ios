@@ -30,7 +30,7 @@ struct UnityWindowsLayout {
     static func detect(in root: URL) -> UnityWindowsLayout? {
         let fm = FileManager.default
         let canonical = root.resolvingSymlinksInPath().standardizedFileURL
-        let prefix = canonical.path + "/"
+        let rootComponents = canonical.pathComponents
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
         guard let items = fm.enumerator(at: canonical, includingPropertiesForKeys: Array(keys),
                                         options: [.skipsHiddenFiles]) else { return nil }
@@ -57,9 +57,10 @@ struct UnityWindowsLayout {
                       dataValues.isDirectory == true, dataValues.isSymbolicLink != true,
                       isAMD64PE(exe, library: false),
                       let resources = try? fm.contentsOfDirectory(atPath: data.path),
-                      resources.contains(where: { ["globalgamemanagers", "data.unity3d", "resources.assets"].contains($0.lowercased()) }),
-                      exe.path.hasPrefix(prefix) else { continue }
-                return UnityWindowsLayout(entry: String(exe.path.dropFirst(prefix.count)))
+                      resources.contains(where: { ["globalgamemanagers", "data.unity3d", "resources.assets"].contains($0.lowercased()) }) else { continue }
+                let components = exe.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                guard components.starts(with: rootComponents), components.count > rootComponents.count else { continue }
+                return UnityWindowsLayout(entry: components.dropFirst(rootComponents.count).joined(separator: "/"))
             }
         }
         return nil
