@@ -121,7 +121,7 @@ struct LibraryView: View {
             handleImport(result)
         }
         .overlay {
-            if store.isImporting {
+            if store.isImporting || nativeBusy {
                 ZStack {
                     Color.black.opacity(0.45).ignoresSafeArea()
                     VStack(spacing: 10) {

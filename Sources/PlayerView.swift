@@ -354,6 +354,9 @@ struct WebView: UIViewRepresentable {
         uiView.navigationDelegate = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "gblog")
         uiView.configuration.userContentController.removeAllUserScripts()
+        gb_webkit_trim_caches(uiView, uiView.configuration.processPool, 1)
+        gb_host_release_memory()
+        DebugLog.write("web session closed; view and transient caches released")
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {

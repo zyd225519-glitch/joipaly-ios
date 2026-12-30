@@ -19,11 +19,25 @@ for lib in plistlib.loads((p/"Info.plist").read_bytes())["AvailableLibraries"]:
 else: raise SystemExit("MetalANGLE SDK slice missing")
 PY
 )
+    # Ren'Py's build contains a standalone HIDAPI object without its
+    # platform backend. Its normal static archive link did not select it.
+    # Remove only that object from a disposable arm64 copy of the archive.
+    src="$PWD/renpy_runtime/prebuilt/$mode/libSDL2.a"
+    sdl="$root/$sdk/libSDL2-host.a"
+    if xcrun lipo -info "$src" | grep -q 'Architectures in the fat file'; then
+        xcrun lipo "$src" -thin arm64 -output "$sdl"
+    else
+        cp "$src" "$sdl"
+    fi
+    if xcrun ar -t "$sdl" | grep -Fxq SDL_hidapi.o; then
+        xcrun ar -d "$sdl" SDL_hidapi.o
+        xcrun ranlib "$sdl"
+    fi
     # The SDK's SDL includes Ren'Py's ANGLE compatibility changes.
     xcrun --sdk "$sdk" clang++ -dynamiclib -target "$target" \
         -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
         -install_name @rpath/SDLHost.framework/SDLHost \
-        -Wl,-force_load,"$PWD/renpy_runtime/prebuilt/$mode/libSDL2.a" \
+        -Wl,-force_load,"$sdl" \
         -F"$angle" -framework MetalANGLE -framework Foundation -framework UIKit \
         -framework CoreGraphics -framework CoreServices -framework CoreVideo \
         -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
