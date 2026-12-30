@@ -161,3 +161,22 @@ targets:
           - "-lz"
           - "-lstdc++"
 
+
+  ArchiveImportTest:
+    type: tool
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - Sources/GameArchive.swift
+      - Sources/ImportError.swift
+      - tests/ArchiveImportTest.swift
+    dependencies:
+      - package: ZIPFoundation
+      - package: ZipArchive
+      - package: PLzmaSDK
+      - package: Unrar
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO

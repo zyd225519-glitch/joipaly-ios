@@ -13,7 +13,8 @@ enum GameArchive {
     }
 
     private static func safePath(_ raw: String, in directory: URL) throws -> URL {
-        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        var normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        while normalized.hasPrefix("./") { normalized.removeFirst(2) }
         let parts = normalized.split(separator: "/").map(String.init)
         guard !normalized.hasPrefix("/"), !parts.isEmpty,
               !parts.contains(".."), !parts.contains("."),
@@ -58,14 +59,10 @@ enum GameArchive {
             try addSize(UInt64(entry.uncompressedSize), to: &size)
         }
         try checkSpace(size, in: destination)
-        var validationError: NSError?
-        guard SSZipArchive.isPasswordValid(forArchiveAtPath: source.path, password: password, error: &validationError) else {
-            throw ImportError.wrongPassword
-        }
         let result = SSZipArchive.unzipFile(atPath: source.path, toDestination: destination.path,
                                             overwrite: false, password: password,
                                             progressHandler: nil, completionHandler: nil)
-        guard result else { throw ImportError.unzipFailed("ZIP 解密或校验失败") }
+        guard result else { throw ImportError.wrongPassword }
     }
 
     private static func extract7z(_ source: URL, to destination: URL, password: String?) throws {

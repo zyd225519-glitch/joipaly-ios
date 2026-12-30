@@ -34,9 +34,9 @@ jobs:
           swiftc Sources/RGSSGameLayout.swift tests/RGSSLayoutTest.swift -o "$RUNNER_TEMP/test-rgss"
           "$RUNNER_TEMP/test-rgss"
 
-      - name: Cache Ren'Py SDK archives
+      - name: Restore Ren'Py SDK archives
         id: renpy-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/rpy85/downloads
           key: renpy-8.5.3-sdk-renios-v1
@@ -48,6 +48,13 @@ jobs:
           mkdir -p /tmp/rpy85/downloads
           curl -fsSL --retry 3 -o /tmp/rpy85/downloads/sdk.tar.bz2 https://www.renpy.org/dl/8.5.3/renpy-8.5.3-sdk.tar.bz2
           curl -fsSL --retry 3 -o /tmp/rpy85/downloads/renios.zip https://www.renpy.org/dl/8.5.3/renpy-8.5.3-renios.zip
+
+      - name: Save Ren'Py SDK archives
+        if: steps.renpy-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/rpy85/downloads
+          key: renpy-8.5.3-sdk-renios-v1
 
       - name: Extract Ren'Py SDK and renios
         run: |
@@ -84,10 +91,28 @@ jobs:
         run: bash NativeRuntime/build_mkxp.sh
 
       - name: Install XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/xcodegen"
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          BIN=$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen | head -n 1)
+          chmod +x "$BIN"
+          if "$BIN" --version; then
+            dirname "$BIN" >> "$GITHUB_PATH"
+          else
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
 
       - name: Generate Xcode project
         run: xcodegen generate
+
+      - name: Test encrypted archive extraction
+        run: |
+          set -euo pipefail
+          xcodebuild -project GameBox.xcodeproj -target ArchiveImportTest -configuration Release \
+            -sdk macosx SYMROOT="$RUNNER_TEMP/archive-build" CODE_SIGNING_ALLOWED=NO build
+          "$RUNNER_TEMP/archive-build/Release/ArchiveImportTest" "$PWD/tests/archive-fixtures"
 
       - name: Build (Release, unsigned)
         run: |
