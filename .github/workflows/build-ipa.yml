@@ -80,6 +80,9 @@ jobs:
           path: mkxp_runtime/cache
           key: mkxp-v42-angle-2026-11-19
 
+      - name: Build shared native SDL host
+        run: bash NativeRuntime/build_sdl_host.sh
+
       - name: Build native RGSS framework
         run: bash NativeRuntime/build_mkxp.sh
 
@@ -109,10 +112,13 @@ jobs:
           if [ -z "$APP" ]; then echo "no .app found"; ls -R build/Build/Products || true; exit 1; fi
           echo "APP=$APP" >> "$GITHUB_ENV"
           ls -la "$APP"
+          test -f "$APP/Frameworks/SDLHost.framework/SDLHost"
           test -f "$APP/Frameworks/RenpyCore.framework/RenpyCore"
+          otool -L "$APP/Frameworks/RenpyCore.framework/RenpyCore" | grep SDLHost
+          otool -L "$APP/Frameworks/MkxpCore.framework/MkxpCore" | grep SDLHost
           test -f "$APP/Frameworks/MkxpCore.framework/MkxpCore"
           test -d "$APP/Frameworks/MkxpCore.framework/Ruby"
-          if otool -L "$APP/GameBox" | grep -E 'RenpyCore|MkxpCore|MetalANGLE'; then
+          if otool -L "$APP/GameBox" | grep -E 'RenpyCore|MkxpCore|MetalANGLE|SDLHost'; then
             echo "Native engine must only load in its selected session"; exit 1
           fi
 

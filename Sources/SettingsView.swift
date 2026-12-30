@@ -47,7 +47,7 @@ struct SettingsView: View {
                 }
 
                 Section("RPG Maker 原生引擎") {
-                    Text("支持 XP、VX、VX Ace 的 ZIP 游戏包。若游戏需要额外 RTP 素材，请将合法拥有的对应素材目录放入 GameBox 的 RTP/XP、RTP/VX 或 RTP/VX Ace。原生游戏需要 iOS 17 或更新系统，存档位于各游戏自己的目录。")
+                    Text("支持 XP、VX、VX Ace 的 ZIP 游戏包。若游戏需要额外 RTP 素材，请将合法拥有的对应素材目录放入 GameBox 的 RTP/XP、RTP/VX 或 RTP/VX Ace。原生游戏需要 iOS 17 或更新系统，存档位于各游戏自己的目录。每次启动 GameBox 可各运行一次 RGSS 和 Ren’Py；结束后可返回游戏库。重复启动同一原生运行时需要重启，以避免脚本状态残留。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

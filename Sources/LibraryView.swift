@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import Foundation
 
@@ -11,8 +12,9 @@ struct LibraryView: View {
     @State private var renaming: Game?
     @State private var newName = ""
     @State private var activeSheet: LibrarySheet?
-    @State private var showingRenpyAlert = false
-    @State private var renpyGameToLaunch: Game?
+    @State private var showingNativeRestart = false
+    @State private var nativeGameToRestart: Game?
+    @State private var nativeBusy = false
 
     var body: some View {
         NavigationView {
@@ -36,12 +38,7 @@ struct LibraryView: View {
                     List {
                         ForEach(store.games) { game in
                             Button {
-                                if game.isNative {
-                                    renpyGameToLaunch = game
-                                    showingRenpyAlert = true
-                                } else {
-                                    playing = game
-                                }
+                                openGame(game)
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -129,7 +126,7 @@ struct LibraryView: View {
                     Color.black.opacity(0.45).ignoresSafeArea()
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("正在导入并解压，大包可能需要几分钟…")
+                        Text(nativeBusy ? "正在启动原生引擎…" : "正在导入并解压，大包可能需要几分钟…")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
@@ -158,50 +155,88 @@ struct LibraryView: View {
         } message: {
             Text("给这个游戏起个名字")
         }
-        .alert("启动原生游戏", isPresented: $showingRenpyAlert) {
-            Button("取消", role: .cancel) { renpyGameToLaunch = nil }
+        .alert("重新启动原生运行时", isPresented: $showingNativeRestart) {
+            Button("取消", role: .cancel) { nativeGameToRestart = nil }
             Button("退出并重启") {
-                if let game = renpyGameToLaunch { enterNativeMode(game) }
+                if let game = nativeGameToRestart { prepareAndLaunch(game, restart: true) }
+                nativeGameToRestart = nil
             }
         } message: {
-            Text("“\(renpyGameTitle)”需要以原生引擎模式重新打开 GameBox。点击“退出并重启”后应用会退出，请手动重新打开 GameBox。")
+            Text("本次 GameBox 进程已经结束过这一原生运行时的游戏。为避免 Ruby 或 Python 状态残留，请重新打开 GameBox。")
+        }
+        .onAppear {
+            let pending = gb_native_take_pending()
+            if pending != 0 { runNative(mode: pending) }
         }
     }
 
-    private var renpyGameTitle: String {
-        renpyGameToLaunch?.name ?? "Ren'Py 游戏"
-    }
-
-    private func enterNativeMode(_ game: Game) {
-        if let version = game.rgssVersion {
+    private func openGame(_ game: Game) {
+        guard !nativeBusy, !store.isImporting else { return }
+        if !game.isNative {
+            playing = game
+            return
+        }
+        let mode: Int32 = game.rgssVersion != nil ? 1 : 2
+        if mode == 1 {
             guard #available(iOS 17.0, *) else {
                 importError = "原生 RPG Maker XP/VX/VX Ace 引擎需要 iOS 17 或更新系统"
                 return
             }
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let prefix = docs.path + "/"
-            let folder = game.entryURL.deletingLastPathComponent().standardizedFileURL.path
-            guard folder.hasPrefix(prefix) else { importError = "游戏目录无效"; return }
-            let target: [String: Any] = ["directory": String(folder.dropFirst(prefix.count)),
-                                         "version": version, "gameID": game.id.uuidString,
-                                         "ini": game.entryURL.lastPathComponent]
-            do {
-                let data = try JSONSerialization.data(withJSONObject: target)
-                try data.write(to: docs.appendingPathComponent("rgss_target.json"), options: .atomic)
-                try Data("1".utf8).write(to: docs.appendingPathComponent("rgss_mode"), options: .atomic)
-                fflush(stdout)
-                exit(0)
-            } catch { importError = error.localizedDescription }
+        }
+        if gb_native_can_start(mode) == 0 {
+            nativeGameToRestart = game
+            showingNativeRestart = true
             return
         }
+        prepareAndLaunch(game, restart: false)
+    }
+
+    private func prepareAndLaunch(_ game: Game, restart: Bool) {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let targetPath = game.directory.path
-        let docsPath = docs.path.hasSuffix("/") ? docs.path : docs.path + "/"
-        let target = targetPath.hasPrefix(docsPath) ? String(targetPath.dropFirst(docsPath.count)) : targetPath
-        try? Data(target.utf8).write(to: docs.appendingPathComponent("renpy_target"), options: .atomic)
-        try? Data("1".utf8).write(to: docs.appendingPathComponent("renpy_mode"), options: .atomic)
-        fflush(stdout)
-        exit(0)
+        let prefix = docs.path + "/"
+        let target = game.rgssVersion != nil ? game.entryURL.deletingLastPathComponent() : game.directory
+        let path = target.standardizedFileURL.path
+        guard path.hasPrefix(prefix) else { importError = "游戏目录无效"; return }
+        let relative = String(path.dropFirst(prefix.count))
+        let mode: Int32 = game.rgssVersion != nil ? 1 : 2
+        do {
+            if let version = game.rgssVersion {
+                let info: [String: Any] = ["directory": relative, "version": version,
+                                           "gameID": game.id.uuidString, "ini": game.entryURL.lastPathComponent]
+                try JSONSerialization.data(withJSONObject: info)
+                    .write(to: docs.appendingPathComponent("rgss_target.json"), options: .atomic)
+            } else {
+                try Data(relative.utf8).write(to: docs.appendingPathComponent("renpy_target"), options: .atomic)
+            }
+            if restart {
+                let marker = mode == 1 ? "rgss_mode" : "renpy_mode"
+                try Data("1".utf8).write(to: docs.appendingPathComponent(marker), options: .atomic)
+                fflush(stdout)
+                exit(0)
+            }
+            runNative(mode: mode)
+        } catch { importError = error.localizedDescription }
+    }
+
+    private func runNative(mode: Int32) {
+        guard !nativeBusy else { return }
+        nativeBusy = true
+        // SDL must own the main thread, but not a main-dispatch block. It
+        // pumps UIKit events during play; the run-loop timer is its entry.
+        Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { _ in
+            DebugLog.write("native play begin mode=\(mode) GameBox=\(AppInfo.versionLine)")
+            let status = gb_native_play(mode)
+            store.refreshFromDisk()
+            nativeBusy = false
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                if #available(iOS 16.0, *) {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+                }
+            }
+            GBAppDelegate.restoreLibraryAudio()
+            DebugLog.write("native play end mode=\(mode) result=\(status)")
+            if status != 0 { importError = "原生引擎已结束（返回码 \(status)）。可在诊断日志查看原因。" }
+        }
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {

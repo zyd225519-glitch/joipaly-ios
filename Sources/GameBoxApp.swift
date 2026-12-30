@@ -2,17 +2,13 @@ import UIKit
 import SwiftUI
 import AVFoundation
 
-/// UIKit entry point for GameBox's normal (library/HTML5) mode.
-/// The native main.m chooses between this delegate and Ren'Py's SDL launcher.
+/// Persistent UIKit host for the game library and all game sessions.
 @objc(GBAppDelegate)
 final class GBAppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     private let store = GameStore()
 
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
-    ) -> Bool {
+    static func restoreLibraryAudio() {
         // Game-style audio: keep WebAudio/media audible even with the ring switch
         // muted, and mix politely with other apps.
         do {
@@ -22,6 +18,14 @@ final class GBAppDelegate: UIResponder, UIApplicationDelegate {
         } catch {
             DebugLog.write("audio session setup failed: \(error)")
         }
+
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        Self.restoreLibraryAudio()
 
         let root = LibraryView().environmentObject(store)
         let host = UIHostingController(rootView: root)
@@ -44,7 +48,7 @@ final class GBAppDelegate: UIResponder, UIApplicationDelegate {
                 do {
                     let game = try await store.importArchiveAsync(from: url, displayName: fileName)
                     NSLog("GB_TEST_IMPORT_OK %@ %@ %@", game.name, game.engine, game.directory.path)
-                    if playAfterImport, let root = self.window?.rootViewController {
+                    if playAfterImport, !game.isNative, let root = self.window?.rootViewController {
                         let player = UIHostingController(rootView: PlayerView(game: game, store: store))
                         player.modalPresentationStyle = .fullScreen
                         root.present(player, animated: false)

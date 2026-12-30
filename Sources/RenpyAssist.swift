@@ -122,6 +122,15 @@ final class NativeAssistOverlayController: NSObject {
         NotificationCenter.default.removeObserver(self)
     }
 
+    func tearDown() {
+        input.releaseAll()
+        removeModalOnly()
+        removeGamepadHosts()
+        container.onLayout = nil
+        container.removeFromSuperview()
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func setup() {
         container.frame = root.view.bounds
         container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -428,15 +437,26 @@ final class RenpyAssistInstaller {
 
     private var attempts = 0
     private var installed = false
+    private var generation = 0
     private var store: GameStore?
     private var overlay: NativeAssistOverlayController?
 
     func start() {
-        attemptInstall()
+        stop()
+        attempts = 0
+        attemptInstall(generation: generation)
     }
 
-    private func attemptInstall() {
-        if installed { return }
+    func stop() {
+        generation += 1
+        overlay?.tearDown()
+        overlay = nil
+        store = nil
+        installed = false
+    }
+
+    private func attemptInstall(generation expected: Int) {
+        if installed || generation != expected { return }
         attempts += 1
 
         if let root = findRootController(),
@@ -445,13 +465,13 @@ final class RenpyAssistInstaller {
             self.store = store
             self.overlay = overlay
             installed = true
-            DebugLog.write("renpy assist overlay installed game=\(game.name)")
+            DebugLog.write("native assist overlay installed game=\(game.name)")
             return
         }
 
         if attempts < 80 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                self?.attemptInstall()
+                self?.attemptInstall(generation: expected)
             }
         } else {
             DebugLog.write("renpy assist overlay install timed out")
@@ -464,7 +484,11 @@ final class RenpyAssistInstaller {
             .flatMap { $0.windows }
             .filter { !$0.isHidden }
         let legacyWindows = UIApplication.shared.windows.filter { !$0.isHidden }
-        let all = sceneWindows + legacyWindows
+        let all = (sceneWindows + legacyWindows).filter { window in
+            guard gb_native_is_embedded() != 0 else { return true }
+            guard let root = window.rootViewController else { return false }
+            return NSStringFromClass(type(of: root)).lowercased().contains("sdl")
+        }
         let window = all.first(where: { $0.isKeyWindow }) ?? all.first
         guard let root = window?.rootViewController, root.view.bounds.width > 0 else {
             return nil
@@ -532,4 +556,10 @@ public func gbInstallAssistOverlay() {
     DispatchQueue.main.async {
         RenpyAssistInstaller.shared.start()
     }
+}
+
+
+@_cdecl("gb_remove_assist_overlay")
+public func gbRemoveAssistOverlay() {
+    RenpyAssistInstaller.shared.stop()
 }

@@ -8,6 +8,10 @@ void gb_sdl_emit_text(const char *text);
 void gb_sdl_allow_orientations(void);
 int gb_is_rgss_mode(void);
 void gb_native_exit(void);
+int gb_native_can_start(int mode);
+int gb_native_take_pending(void);
+int gb_native_play(int mode);
+int gb_native_is_embedded(void);
 
 int gb_webkit_memory_pressure(int deep);
 void gb_webkit_trim_caches(id webView, id processPool, int clearBackForward);

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Build a separate dynamically loaded core, so SDL/ANGLE are never shared
-# between the RGSS and Ren'Py sessions.
+# Build RGSS with private engine/dependency symbols and the shared SDL host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD/mkxp_runtime"
@@ -23,7 +22,7 @@ grep -Fx 'commit=2e5aef4a7e6b5f6cf139b52071322e5ee64edae3' "$root/engine/MANIFES
 # Limit the exported names to the host API and SDL's native app entry.
 cat > "$root/exports.txt" <<'SYMBOLS'
 _SDL_main
-_SDL_UIKitRunApp
+_mkxp_run_app
 _mkxp_setGamePath
 _mkxp_setSetting
 _mkxp_setConfigOverlayJSON
@@ -47,11 +46,12 @@ for sdk in iphoneos iphonesimulator; do
     (
         cd "$root/engine/$sdk"
         # LINK is a fixed, checksum-verified release file from the upstream engine.
-        flags=$(tr '\n' ' ' < ../LINK)
+        flags=$(tr '\n' ' ' < ../LINK | sed 's/ -lSDL2 / /g')
         # shellcheck disable=SC2086
         xcrun --sdk "$sdk" clang++ -dynamiclib -target "$target" -isysroot "$sysroot" \
           -install_name @rpath/MkxpCore.framework/MkxpCore \
-          -Wl,-exported_symbols_list,"$root/exports.txt" -Wl,-u,_SDL_UIKitRunApp \
+          -Wl,-exported_symbols_list,"$root/exports.txt" \
+          -F"$root/$sdk" -framework SDLHost -rpath @loader_path/.. \
           -L"$root/angle/$sdk/lib" $flags \
           -o "$fw/MkxpCore"
     )

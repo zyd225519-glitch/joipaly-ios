@@ -4,8 +4,17 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <limits.h>
+#include <stdlib.h>
 
 void gb_install_assist_overlay(void);
+void gb_remove_assist_overlay(void);
+void gb_host_release_memory(void);
+static BOOL embeddedSession;
+static BOOL usedRGSS;
+static BOOL usedRenpy;
+static int pendingMode;
+static void (*renpyQuit)(void);
 static void *runtime;
 static BOOL rgssMode;
 static void (*rgssTerminate)(void);
@@ -14,7 +23,6 @@ static void (*rgssText)(const char *);
 static void (*renpyKey)(int, int, int, int, int);
 static void (*renpyText)(const char *);
 static void (*renpyOrient)(void);
-static int (*rgssRun)(int, char **);
 static void (*dismissError)(void);
 static void (*dismissInfo)(void);
 
@@ -44,7 +52,7 @@ static void *loadCore(NSString *name) {
     NSString *path = [[NSBundle.mainBundle.privateFrameworksPath
         stringByAppendingPathComponent:[name stringByAppendingString:@".framework"]]
         stringByAppendingPathComponent:name];
-    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | ([name isEqualToString:@"RenpyCore"] ? RTLD_GLOBAL : RTLD_LOCAL));
     if (!handle) fprintf(stderr, "GameBox runtime load failed: %s\n", dlerror());
     return handle;
 }
@@ -97,6 +105,7 @@ void gb_sdl_allow_orientations(void) {
 int gb_is_rgss_mode(void) { return rgssMode; }
 void gb_native_exit(void) {
     if (rgssMode && rgssTerminate) rgssTerminate();
+    else if (embeddedSession && renpyQuit) renpyQuit();
     else exit(0);
 }
 
@@ -115,8 +124,7 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
         ![NSFileManager.defaultManager fileExistsAtPath:[game stringByAppendingPathComponent:ini]]) return -1;
     runtime = loadCore(@"MkxpCore");
     if (!runtime) return -1;
-    int (*run)(int, char **, int (*)(int, char **)) = dlsym(runtime, "SDL_UIKitRunApp");
-    rgssRun = dlsym(runtime, "SDL_main");
+    int (*run)(int, char **) = dlsym(runtime, "mkxp_run_app");
     void (*setPath)(const char *) = dlsym(runtime, "mkxp_setGamePath");
     void (*setSetting)(const char *, const char *) = dlsym(runtime, "mkxp_setSetting");
     void (*setConfig)(const char *) = dlsym(runtime, "mkxp_setConfigOverlayJSON");
@@ -133,7 +141,7 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
     if (!setErrorCallback || !setInfoCallback || !dismissError || !dismissInfo) return -1;
     setErrorCallback(engineError, NULL);
     setInfoCallback(engineInfo, NULL);
-    if (!run || !rgssRun || !setPath || !setSetting || !setConfig || !setUserData ||
+    if (!run || !setPath || !setSetting || !setConfig || !setUserData ||
         !rgssKey || !rgssText || !rgssTerminate) return -1;
     NSString *save = [game stringByAppendingPathComponent:@"UserData"];
     if (![NSFileManager.defaultManager createDirectoryAtPath:save withIntermediateDirectories:YES attributes:nil error:nil]) return -1;
@@ -158,13 +166,95 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
     }
     setSetting("rubyVersion", ruby.UTF8String);
     setUserData(save.fileSystemRepresentation);
-    if (setIdentity) setIdentity("GameBox", "0.4.7");
+    if (setIdentity) setIdentity("GameBox", "0.4.8");
     if (setLog) setLog([[docs stringByAppendingPathComponent:@"rgss-engine.log"] fileSystemRepresentation]);
     setPath(game.fileSystemRepresentation);
     rgssMode = YES;
     gb_install_assist_overlay();
     fprintf(stderr, "GameBox RGSS%d native launch\n", version.intValue);
-    return run(argc, argv, rgssRun);
+    usedRGSS = YES;
+    return run(argc, argv);
+}
+
+static int runRenpy(NSString *docs, int argc, char **argv) {
+    runtime = loadCore(@"RenpyCore");
+    if (!runtime) return -1;
+    int (*run)(int, char **) = dlsym(runtime, "gb_renpy_run_embedded");
+    renpyKey = dlsym(runtime, "gb_sdl_emit_key");
+    renpyText = dlsym(runtime, "gb_sdl_emit_text");
+    renpyOrient = dlsym(runtime, "gb_sdl_allow_orientations");
+    renpyQuit = dlsym(runtime, "gb_renpy_request_quit");
+    if (!run || !renpyKey || !renpyText || !renpyOrient || !renpyQuit) return -1;
+    rgssMode = NO;
+    gb_install_assist_overlay();
+    usedRenpy = YES;
+    fprintf(stderr, "\n--- GameBox RenPy embedded session launch ---\n");
+    return run(argc, argv);
+}
+
+int gb_native_can_start(int mode) {
+    if (embeddedSession || (mode != 1 && mode != 2)) return 0;
+    // The pinned mkxp runtime and Python extensions are single-shot. SDL's
+    // common host supports changing cores, but a VM must never be initialized twice.
+    return mode == 1 ? !usedRGSS : !usedRenpy;
+}
+
+int gb_native_take_pending(void) {
+    int mode = pendingMode;
+    pendingMode = 0;
+    return mode;
+}
+
+int gb_native_is_embedded(void) { return embeddedSession; }
+
+int gb_native_play(int mode) {
+    if (!NSThread.isMainThread || !gb_native_can_start(mode)) return -2;
+    @autoreleasepool {
+        UIWindow *library = [(id)UIApplication.sharedApplication.delegate window];
+        if (!library) return -1;
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *executable = NSBundle.mainBundle.executablePath;
+        char *args[] = {(char *)executable.fileSystemRepresentation, NULL};
+        char oldCwd[PATH_MAX];
+        BOOL haveCwd = getcwd(oldCwd, sizeof(oldCwd)) != NULL;
+        int savedOut = dup(STDOUT_FILENO), savedErr = dup(STDERR_FILENO);
+        if (savedOut < 0 || savedErr < 0) {
+            if (savedOut >= 0) close(savedOut);
+            if (savedErr >= 0) close(savedErr);
+            return -1;
+        }
+        embeddedSession = YES;
+        rgssMode = mode == 1;
+        redirectLog(docs, rgssMode ? @"rgss-runtime.log" : @"renpy-runtime.log");
+        setenv("GAMEBOX_EMBEDDED_SESSION", "1", 1);
+        [NSFileManager.defaultManager changeCurrentDirectoryPath:NSBundle.mainBundle.resourcePath];
+        fprintf(stderr, "GameBox 0.4.8 native session begin mode=%d\n", mode);
+        int result;
+        if (mode == 1) {
+            if (@available(iOS 17.0, *)) result = runRGSS(docs, 1, args);
+            else result = -1;
+        } else {
+            result = runRenpy(docs, 1, args);
+        }
+        fprintf(stderr, "GameBox 0.4.8 native session end mode=%d result=%d\n", mode, result);
+        gb_remove_assist_overlay();
+        // The native engine destroyed its SDL windows. Restore the persistent
+        // library window, the working directory, and the original log handles.
+        [library makeKeyAndVisible];
+        if (haveCwd) chdir(oldCwd);
+        unsetenv("GAMEBOX_EMBEDDED_SESSION");
+        fflush(stdout); fflush(stderr);
+        dup2(savedOut, STDOUT_FILENO); dup2(savedErr, STDERR_FILENO);
+        close(savedOut); close(savedErr);
+        rgssTerminate = NULL; rgssKey = NULL; rgssText = NULL;
+        renpyKey = NULL; renpyText = NULL; renpyOrient = NULL; renpyQuit = NULL;
+        dismissError = NULL; dismissInfo = NULL;
+        runtime = NULL; rgssMode = NO; embeddedSession = NO;
+        // Keep loaded cores resident. Unloading ObjC classes or a live Ruby VM
+        // is unsafe; SDL and game graphics/audio resources have been shut down.
+        gb_host_release_memory();
+        return result;
+    }
 }
 
 int main(int argc, char *argv[]) {
@@ -174,30 +264,10 @@ int main(int argc, char *argv[]) {
         NSString *renpyMarker = [docs stringByAppendingPathComponent:@"renpy_mode"];
         if ([NSFileManager.defaultManager fileExistsAtPath:rgssMarker]) {
             [NSFileManager.defaultManager removeItemAtPath:rgssMarker error:nil];
-            redirectLog(docs, @"rgss-runtime.log");
-            if (@available(iOS 17.0, *)) {
-                int result = runRGSS(docs, argc, argv);
-                if (result != -1) return result;
-            }
-            fprintf(stderr, "GameBox RGSS launch failed; returning to library\n");
-            // Do not load another SDL runtime after a native core has loaded.
-            if (runtime) return 1;
+            pendingMode = 1;
         } else if ([NSFileManager.defaultManager fileExistsAtPath:renpyMarker]) {
             [NSFileManager.defaultManager removeItemAtPath:renpyMarker error:nil];
-            redirectLog(docs, @"renpy-runtime.log");
-            fprintf(stderr, "\n--- GameBox RenPy runtime launch ---\n");
-            runtime = loadCore(@"RenpyCore");
-            if (runtime) {
-                int (*run)(int, char **) = dlsym(runtime, "gb_renpy_run");
-                renpyKey = dlsym(runtime, "gb_sdl_emit_key");
-                renpyText = dlsym(runtime, "gb_sdl_emit_text");
-                renpyOrient = dlsym(runtime, "gb_sdl_allow_orientations");
-                if (run && renpyKey && renpyText && renpyOrient) {
-                    gb_install_assist_overlay();
-                    return run(argc, argv);
-                }
-                return 1;
-            }
+            pendingMode = 2;
         }
         return UIApplicationMain(argc, argv, nil, @"GBAppDelegate");
     }

@@ -138,7 +138,13 @@ insert = '''    # GameBox Ren'Py: select a game from Documents/renpy_target, the
     except Exception as e:
         print("RenPy: external game check failed:", e)
 
-    renpy.bootstrap.bootstrap(renpy_base)
+    try:
+        renpy.bootstrap.bootstrap(renpy_base)
+    except SystemExit as e:
+        if os.environ.get("GAMEBOX_EMBEDDED_SESSION") == "1":
+            print("GameBox RenPy session returned:", e.code)
+        else:
+            raise
 '''
 if needle not in text:
     raise SystemExit("bootstrap call not found in renpy.py")

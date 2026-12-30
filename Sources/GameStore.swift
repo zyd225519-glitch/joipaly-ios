@@ -54,6 +54,8 @@ final class GameStore: ObservableObject {
 
     // MARK: - 持久化
 
+    func refreshFromDisk() { load() }
+
     private func load() {
         guard let data = try? Data(contentsOf: indexURL),
               var list = try? JSONDecoder().decode([Game].self, from: data) else { return }
