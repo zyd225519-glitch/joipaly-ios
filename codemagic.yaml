@@ -1,5 +1,5 @@
 workflows:
-  gamebox-ios-unsigned-v2:
+  gamebox-ios-unsigned-v3:
     name: GameBox iOS (unsigned IPA)
     instance_type: mac_mini_m2
     max_build_duration: 60
@@ -22,6 +22,8 @@ workflows:
           "$TMPDIR/test-unity"
           clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsJITResume.m tests/WindowsJITResumeTest.m -o "$TMPDIR/test-jit-handoff"
           "$TMPDIR/test-jit-handoff"
+          clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsResourceRepair.m tests/WindowsResourceRepairTest.m -o "$TMPDIR/test-media-repair"
+          "$TMPDIR/test-media-repair"
       - name: Prepare Ren'Py runtime
         script: |
           set -euo pipefail

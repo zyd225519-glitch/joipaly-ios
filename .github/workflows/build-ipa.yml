@@ -43,6 +43,8 @@ jobs:
         run: |
           clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsJITResume.m tests/WindowsJITResumeTest.m -o "$RUNNER_TEMP/test-jit-handoff"
           "$RUNNER_TEMP/test-jit-handoff"
+          clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsResourceRepair.m tests/WindowsResourceRepairTest.m -o "$RUNNER_TEMP/test-media-repair"
+          "$RUNNER_TEMP/test-media-repair"
 
       - name: Restore Ren'Py SDK archives
         id: renpy-cache

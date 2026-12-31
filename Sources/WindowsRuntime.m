@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "WindowsJITResume.h"
+#import "WindowsResourceRepair.h"
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <mach/mach.h>
@@ -219,8 +220,12 @@ static BOOL GBWindowsPrepareResources(void) {
     NSString *windows = [gbWindowsPrefix stringByAppendingPathComponent:@"drive_c/windows"];
     NSString *system = [windows stringByAppendingPathComponent:@"system32"];
     NSString *fonts = [windows stringByAppendingPathComponent:@"Fonts"];
-    if (![fm createDirectoryAtPath:system withIntermediateDirectories:YES attributes:nil error:nil] ||
-        ![fm createDirectoryAtPath:fonts withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    NSError *error = nil;
+    if (![fm createDirectoryAtPath:system withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![fm createDirectoryAtPath:fonts withIntermediateDirectories:YES attributes:nil error:&error]) {
+        fprintf(stderr, "GameBox Windows: media directory preparation failed: %s\n", error.localizedDescription.UTF8String);
+        return NO;
+    }
     NSString *fontSource = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"fonts"];
     for (NSString *name in [fm contentsOfDirectoryAtPath:fontSource error:nil]) {
         NSString *out = [fonts stringByAppendingPathComponent:name];
@@ -229,17 +234,21 @@ static BOOL GBWindowsPrepareResources(void) {
     NSString *media = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"MediaRuntime"];
     for (NSString *name in @[@"winegstreamer.dll", @"msvproc.dll", @"xaudio2_7.dll", @"d3dx9_42.dll", @"d3dcompiler_42.dll"]) {
         NSString *out = [system stringByAppendingPathComponent:name];
-        if ([fm fileExistsAtPath:out]) continue;
-        if (![fm copyItemAtPath:[media stringByAppendingPathComponent:name] toPath:out error:nil]) return NO;
+        error = nil;
+        if (!gb_windows_install_media_file([media stringByAppendingPathComponent:name], out, &error)) {
+            fprintf(stderr, "GameBox Windows: media installation failed for %s: %s\n",
+                    name.UTF8String, error.localizedDescription.UTF8String);
+            return NO;
+        }
     }
     NSString *registry = [gbWindowsPrefix stringByAppendingPathComponent:@"user.reg"];
     NSString *existing = [NSString stringWithContentsOfFile:registry encoding:NSUTF8StringEncoding error:nil];
-    if (!existing) return NO;
+    if (!existing) { fprintf(stderr, "GameBox Windows: cannot read user.reg\n"); return NO; }
     NSMutableString *updated = [existing mutableCopy];
     for (NSString *name in @[@"video-processor.reg", @"xaudio2.reg"]) {
         NSString *entries = [NSString stringWithContentsOfFile:[media stringByAppendingPathComponent:name]
                                                       encoding:NSUTF8StringEncoding error:nil];
-        if (!entries) return NO;
+        if (!entries) { fprintf(stderr, "GameBox Windows: cannot read media registry %s\n", name.UTF8String); return NO; }
         for (NSString *block in [entries componentsSeparatedByString:@"\n\n"]) {
             NSString *header = [block componentsSeparatedByString:@"\n"].firstObject;
             if ([header hasPrefix:@"["] && [header hasSuffix:@"]"] &&
@@ -248,7 +257,12 @@ static BOOL GBWindowsPrepareResources(void) {
             }
         }
     }
-    return [updated writeToFile:registry atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (![updated isEqualToString:existing] && ![updated writeToFile:registry atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+        fprintf(stderr, "GameBox Windows: cannot update media registry: %s\n", error.localizedDescription.UTF8String);
+        return NO;
+    }
+    fprintf(stderr, "GameBox Windows: media environment ready\n");
+    return YES;
 }
 
 @interface GBWindowsSurface : UIView
