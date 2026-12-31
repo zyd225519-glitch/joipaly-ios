@@ -1,0 +1,105 @@
+workflows:
+  gamebox-ios-unsigned:
+    name: GameBox iOS (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 16.4
+    cache:
+      cache_paths:
+        - $HOME/.cache/gamebox
+        - mkxp_runtime/cache
+    scripts:
+      - name: Test existing runtime and native game import
+        script: |
+          set -euo pipefail
+          node tests/test-runtime.js
+          swiftc Sources/GameFileManifest.swift Sources/FastCutInsCompatibility.swift tests/ManifestTest.swift -o "$TMPDIR/test-manifest"
+          "$TMPDIR/test-manifest"
+          swiftc Sources/RGSSGameLayout.swift tests/RGSSLayoutTest.swift -o "$TMPDIR/test-rgss"
+          "$TMPDIR/test-rgss"
+          swiftc Sources/UnityWindowsLayout.swift tests/UnityLayoutTest.swift -o "$TMPDIR/test-unity"
+          "$TMPDIR/test-unity"
+          clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsJITResume.m tests/WindowsJITResumeTest.m -o "$TMPDIR/test-jit-handoff"
+          "$TMPDIR/test-jit-handoff"
+      - name: Prepare Ren'Py runtime
+        script: |
+          set -euo pipefail
+          RENPY_CACHE="$HOME/.cache/gamebox/renpy-8.5.3"
+          mkdir -p "$RENPY_CACHE" /tmp/rpy85
+          if [ ! -f "$RENPY_CACHE/sdk.tar.bz2" ]; then
+            curl -fsSL --retry 3 -o "$RENPY_CACHE/sdk.tar.bz2.tmp" https://www.renpy.org/dl/8.5.3/renpy-8.5.3-sdk.tar.bz2
+            mv "$RENPY_CACHE/sdk.tar.bz2.tmp" "$RENPY_CACHE/sdk.tar.bz2"
+          fi
+          if [ ! -f "$RENPY_CACHE/renios.zip" ]; then
+            curl -fsSL --retry 3 -o "$RENPY_CACHE/renios.zip.tmp" https://www.renpy.org/dl/8.5.3/renios.zip
+            mv "$RENPY_CACHE/renios.zip.tmp" "$RENPY_CACHE/renios.zip"
+          fi
+          tar -xjf "$RENPY_CACHE/sdk.tar.bz2" -C /tmp/rpy85
+          unzip -q "$RENPY_CACHE/renios.zip" -d /tmp/rpy85/renios
+          mkdir -p renpy_runtime/objc
+          bash renpy/build_renpy_ios.sh \
+            /tmp/rpy85/renpy-8.5.3-sdk \
+            /tmp/rpy85/renios/renios \
+            /tmp/rpy85/RenPyApp \
+            /tmp/rpy85/renpy-8.5.3-sdk/the_question/game
+          cp -R /tmp/rpy85/RenPyApp/base renpy_runtime/base
+          cp -R /tmp/rpy85/renios/renios/prototype/prebuilt renpy_runtime/prebuilt
+          cp -R /tmp/rpy85/renios/renios/prototype/Frameworks renpy_runtime/Frameworks
+          cp /tmp/rpy85/renios/renios/prototype/{IAPHelper,Log,VideoPlayer}.m renpy_runtime/objc/
+      - name: Build RGSS framework and generate Xcode project
+        script: |
+          set -euo pipefail
+          bash NativeRuntime/build_mkxp.sh
+          CACHE="$HOME/.cache/gamebox/xcodegen-2.49.1"
+          mkdir -p "$CACHE"
+          if [ ! -f "$CACHE/xcodegen.zip" ]; then
+            curl -fsSL --retry 3 -o "$CACHE/xcodegen.zip.tmp" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            mv "$CACHE/xcodegen.zip.tmp" "$CACHE/xcodegen.zip"
+          fi
+          mkdir -p "$TMPDIR/gamebox-xcodegen"
+          unzip -q "$CACHE/xcodegen.zip" -d "$TMPDIR/gamebox-xcodegen"
+          BIN=$(find "$TMPDIR/gamebox-xcodegen" -type f -name xcodegen | head -n 1)
+          chmod +x "$BIN"
+          "$BIN" generate
+      - name: Test encrypted archive extraction
+        script: |
+          set -euo pipefail
+          xcodebuild -project GameBox.xcodeproj -target ArchiveImportTest -configuration Release \
+            -clonedSourcePackagesDirPath "$HOME/.cache/gamebox/swift-packages" \
+            -sdk macosx SYMROOT="$TMPDIR/archive-build" CODE_SIGNING_ALLOWED=NO build
+          "$TMPDIR/archive-build/Release/ArchiveImportTest" "$PWD/tests/archive-fixtures"
+      - name: Compile GameBox for iPhone ARM64
+        script: |
+          set -euo pipefail
+          xcodebuild -project GameBox.xcodeproj -scheme GameBox -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath "$HOME/.cache/gamebox/swift-packages" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Include pinned Windows engine and package unsigned IPA
+        script: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name 'GameBox.app' -type d | head -n 1)
+          test -n "$APP"
+          test -f "$APP/Frameworks/RenpyCore.framework/RenpyCore"
+          test -f "$APP/Frameworks/MkxpCore.framework/MkxpCore"
+          test -d "$APP/Frameworks/MkxpCore.framework/Ruby"
+          CACHE="$HOME/.cache/gamebox"
+          mkdir -p "$CACHE"
+          RUNTIME="$CACHE/iridium-0.2.0.ipa"
+          if [ ! -f "$RUNTIME" ]; then
+            curl -fsSL --retry 3 -o "$RUNTIME.tmp" https://github.com/intraducine/iridium/releases/download/v0.2.0/Iridium-unsigned.ipa
+            mv "$RUNTIME.tmp" "$RUNTIME"
+          fi
+          python3 tools/stage_windows_runtime.py "$RUNTIME" "$APP"
+          test -f "$APP/Frameworks/MadeiraNative.framework/MadeiraNative"
+          xcrun vtool -show-build "$APP/Frameworks/MadeiraNative.framework/MadeiraNative"
+          if otool -L "$APP/GameBox" | grep -E 'RenpyCore|MkxpCore|MetalANGLE|MadeiraNative'; then
+            echo "Native engines must only load when selected"
+            exit 1
+          fi
+          mkdir -p dist
+          python3 tools/mkipa.py "$APP" -o dist/GameBox.ipa
+          python3 tools/mkipa.py --check dist/GameBox.ipa
+    artifacts:
+      - dist/GameBox.ipa
