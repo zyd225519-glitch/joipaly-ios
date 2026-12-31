@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "WindowsJITResume.h"
 #import "WindowsResourceRepair.h"
+#import "WindowsLaunchDiagnostics.h"
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <mach/mach.h>
@@ -324,7 +325,74 @@ static BOOL GBWindowsPrepareResources(void) {
 @property(nonatomic,assign) NSTimeInterval jitDeadline, jitStart, launchTime;
 @end
 
-@implementation GBWindowsController
+@implementation GBWindowsController {
+    dispatch_source_t _launchMonitor;
+}
+- (void)observeLaunchWithPlayerLog:(NSString *)player {
+    NSString *wine = [gbWindowsDocuments stringByAppendingPathComponent:@"madeira-log.txt"];
+    NSString *trace = [gbWindowsDocuments stringByAppendingPathComponent:@"windows-launch.log"];
+    NSString *stacks = [gbWindowsDocuments stringByAppendingPathComponent:@"windows-black-screen-stacks.txt"];
+    struct stat st;
+    __block off_t wineOffset = stat(wine.fileSystemRepresentation, &st) == 0 ? st.st_size : 0;
+    __block off_t playerOffset = 0;
+    NSMutableData *winePending = [NSMutableData data], *playerPending = [NSMutableData data];
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    uint64_t basePresent = win.presentCount(), baseSurface = win.surfacePresentCount();
+    __block BOOL sampled = NO;
+    NSMutableSet *seen = [NSMutableSet set];
+    dispatch_queue_t queue = dispatch_queue_create("gamebox.windows.launch", DISPATCH_QUEUE_SERIAL);
+    _launchMonitor = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    dispatch_source_set_timer(_launchMonitor, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(_launchMonitor, ^{
+        NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - start;
+        void (^mark)(NSString *) = ^(NSString *stage) {
+            if ([seen containsObject:stage]) return;
+            [seen addObject:stage];
+            FILE *f = fopen(trace.fileSystemRepresentation, "a");
+            if (f) { fprintf(f,"%s pid=%d +%.2fs %s\n", NSDate.date.description.UTF8String, getpid(), elapsed, stage.UTF8String); fclose(f); }
+        };
+        mark(@"launch monitor started");
+        NSString *w = GBReadLaunchBytes(wine, &wineOffset, winePending);
+        NSString *u = GBReadLaunchBytes(player, &playerOffset, playerPending);
+        if ([w containsString:@"sending init_first_thread"]) mark(@"Wine first thread requested");
+        if ([w containsString:@"[init-peb]"]) mark(@"Windows process environment initialized");
+        if ([w containsString:@"wine adopted"]) mark(@"Wine adopted FEX arena");
+        if ([w containsString:@"[copy-verify] unityplayer.dll: ok"]) mark(@"UnityPlayer.dll executable pages verified");
+        if (u.length) mark(@"Unity Player log active");
+        if ([u containsString:@"gfxdevice:"]) mark(@"Unity graphics device initialization");
+        if ([u containsString:@"direct3d 11"] || [u containsString:@"direct3d11"]) mark(@"Unity D3D11 reported");
+        uint64_t present = win.presentCount(), surface = win.surfacePresentCount();
+        if (surface > baseSurface) mark(@"window surface presented");
+        if (present > basePresent) mark(@"graphics present counter advanced");
+        if (present > basePresent && playerOffset > 0) {
+            mark(@"Unity log active and graphics frame submitted");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                GBWindowsController *controller = weakSelf;
+                if (!controller.running) return;
+                controller.status.hidden = YES;
+                [controller stopLaunchMonitor];
+            });
+        } else if (elapsed >= 30 && !sampled) {
+            sampled = YES;
+            NSString *context = [NSString stringWithFormat:@"present=%llu->%llu surface=%llu->%llu stages=%@",basePresent,present,baseSurface,surface,seen.allObjects];
+            BOOL saved = GBWriteWindowsStacks(stacks, context);
+            mark(saved ? @"30s without confirmed frame: thread stacks saved" : @"30s without confirmed frame: stack capture failed");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                GBWindowsController *controller = weakSelf;
+                if (!controller || controller.leaving || (controller.bootFinished && !controller.running)) return;
+                controller.status.hidden = NO;
+                controller.status.text = saved ? @"等待游戏画面超过 30 秒，已保存线程栈。可继续等待或退出。" : @"等待游戏画面超过 30 秒，线程栈保存失败。可继续等待或退出。";
+                controller.closeButton.hidden = NO;
+            });
+        }
+    });
+    dispatch_resume(_launchMonitor);
+}
+- (void)stopLaunchMonitor {
+    if (_launchMonitor) { dispatch_source_cancel(_launchMonitor); _launchMonitor = nil; }
+}
+
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
 - (void)viewDidLoad {
@@ -448,6 +516,7 @@ static BOOL GBWindowsPrepareResources(void) {
 }
 - (void)fail:(NSString *)message {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self stopLaunchMonitor];
         self.bootFinished = YES;
         self.status.hidden = NO; self.status.text = message;
         self.surface.inputEnabled = NO; self.controls.hidden = YES;
@@ -466,7 +535,12 @@ static BOOL GBWindowsPrepareResources(void) {
     setenv("MADEIRA_USE_ARM64EC", "1", 1);
     setenv("MADEIRA_SCREEN_W", "1280", 1);
     setenv("MADEIRA_SCREEN_H", "720", 1);
-    setenv("IRIDIUM_MADEIRA_ARGS_JSON", "[\"-force-d3d11\"]", 1);
+    NSString *playerName = [NSString stringWithFormat:@"GameBox-Unity-%d.log", getpid()];
+    NSString *player = [[gbWindowsPrefix stringByAppendingPathComponent:@"drive_c"] stringByAppendingPathComponent:playerName];
+    NSString *guestLog = [@"C:\\" stringByAppendingString:playerName];
+    NSData *args = [NSJSONSerialization dataWithJSONObject:@[@"-force-d3d11", @"-logFile", guestLog] options:0 error:nil];
+    setenv("IRIDIUM_MADEIRA_ARGS_JSON", [[[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] UTF8String], 1);
+    [self observeLaunchWithPlayerLog:player];
     unsetenv("MADEIRA_ARGS");
     win.screenMode(1280,720);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -500,18 +574,19 @@ static BOOL GBWindowsPrepareResources(void) {
     if (gbWindowsError) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (self.awaitingJIT) {
-        if (now >= self.jitDeadline) {
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        if (now > self.jitStart + 2 && win.debugged()) {
+            fprintf(stderr, "GameBox Windows: foreground JIT confirmed after %.1fs pid=%d\n", now-self.jitStart,getpid());
+            [self startGame];
+        } else if (now >= self.jitDeadline) {
             gb_windows_clear_jit_handoff(gbWindowsDocuments);
             fprintf(stderr, "GameBox Windows: JIT handoff timed out pid=%d\n", getpid());
             self.awaitingJIT = NO; self.startButton.enabled = YES; self.status.text = @"JIT 等待超时，请重试。";
-        } else if (now > self.jitStart + 2 && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && win.debugged()) {
-            [self startGame];
         }
     }
     if (self.running) {
-        if (win.presentCount() > 0 || win.surfacePresentCount() > 0) self.status.hidden = YES;
         if (!win.processRunning() && now - self.launchTime > 3) {
-            self.running = NO; self.surface.inputEnabled = NO; self.controls.hidden = YES;
+            [self stopLaunchMonitor]; self.running = NO; self.surface.inputEnabled = NO; self.controls.hidden = YES;
             self.status.hidden = NO;
             self.status.text = [NSString stringWithFormat:@"游戏进程已退出（%d）。请退出引擎后重新打开 GameBox。",win.exitCode()];
         }
