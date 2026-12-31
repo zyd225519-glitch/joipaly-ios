@@ -32,7 +32,7 @@ workflows:
             mv "$RENPY_CACHE/sdk.tar.bz2.tmp" "$RENPY_CACHE/sdk.tar.bz2"
           fi
           if [ ! -f "$RENPY_CACHE/renios.zip" ]; then
-            curl -fsSL --retry 3 -o "$RENPY_CACHE/renios.zip.tmp" https://www.renpy.org/dl/8.5.3/renios.zip
+            curl -fsSL --retry 3 -o "$RENPY_CACHE/renios.zip.tmp" https://www.renpy.org/dl/8.5.3/renpy-8.5.3-renios.zip
             mv "$RENPY_CACHE/renios.zip.tmp" "$RENPY_CACHE/renios.zip"
           fi
           tar -xjf "$RENPY_CACHE/sdk.tar.bz2" -C /tmp/rpy85
