@@ -121,39 +121,94 @@ void gb_prepare_windows_runtime(NSString *docs) {
     fprintf(stderr, "GameBox Windows Unity: MadeiraNative 0.2.0 loaded\n");
 }
 
-// Use the debugger-backed RX allocation protocol of the pinned native runtime.
-// The writable alias shares its pages; memory remains owned by this single-session engine.
+// iOS 18 uses debugger-authorized VM protection changes. Newer systems
+// require the bundled Madeira breakpoint protocol to prepare executable pages.
+static BOOL GBWindowsNeedsJITScript(void) {
+    if (@available(iOS 26.0, *)) return YES;
+    return NO;
+}
+
+static BOOL GBWindowsValidRX(vm_address_t address, size_t length) {
+    return address >= 0x119000000ULL && address <= UINTPTR_MAX - length &&
+        !(address < 0x8000000000ULL && address + length > 0x7000000000ULL);
+}
+
+static vm_address_t GBWindowsNativeRX(size_t pool) {
+    vm_address_t address = 0;
+    kern_return_t kr = vm_allocate(mach_task_self(), &address, pool, VM_FLAGS_ANYWHERE);
+    if (kr == KERN_SUCCESS) {
+        if (GBWindowsValidRX(address, pool)) return address;
+        vm_deallocate(mach_task_self(), address, pool);
+    }
+    // Fixed allocations never overwrite existing mappings. Stay away from
+    // the common Windows executable and DLL preferred base addresses.
+    for (vm_address_t hint = 0x200000000ULL; hint < 0x400000000ULL; hint += 0x20000000ULL) {
+        address = hint;
+        kr = vm_allocate(mach_task_self(), &address, pool, VM_FLAGS_FIXED);
+        if (kr == KERN_SUCCESS) return address;
+    }
+    fprintf(stderr, "GameBox Windows: native JIT reservation failed kr=%d\n", kr);
+    return 0;
+}
+
 static BOOL GBWindowsAllocatePool(void) {
+    const uint64_t MiB = 1024 * 1024;
     uint64_t available = os_proc_available_memory();
-    size_t pool = available >= 768ULL * 1024 * 1024 ? 256ULL * 1024 * 1024 : 128ULL * 1024 * 1024;
-    if (available < 2 * pool) return NO;
-    // The bundled FEX's allocator requires its JIT region above this low-address boundary.
-    for (int i = 0; i < 32; i++) {
-        vm_address_t address = 0;
-        vm_size_t chunk = 16 * 1024 * 1024;
-        if (vm_allocate(mach_task_self(), &address, chunk, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) break;
-        if (address + chunk >= 0x119000000ULL) break;
+    BOOL script = GBWindowsNeedsJITScript();
+    fprintf(stderr, "GameBox Windows: JIT pool path=%s availableMiB=%llu\n",
+            script ? "Madeira script" : "native iOS 18-25", (unsigned long long)(available / MiB));
+    const size_t pools[] = {256 * MiB, 128 * MiB};
+    for (size_t i = 0; i < sizeof(pools) / sizeof(pools[0]); i++) {
+        size_t pool = pools[i];
+        if (available < 2 * pool || (i == 0 && available < 768 * MiB)) continue;
+        vm_address_t rx = script ? (vm_address_t)win.prepareRX(NULL, pool) : GBWindowsNativeRX(pool);
+        fprintf(stderr, "GameBox Windows: JIT RX candidate=0x%llx sizeMiB=%zu\n",
+                (unsigned long long)rx, pool / (size_t)MiB);
+        if (!GBWindowsValidRX(rx, pool)) {
+            fprintf(stderr, "GameBox Windows: invalid JIT RX address\n");
+            if (script) return NO;
+            continue;
+        }
+        vm_address_t rw = 0;
+        vm_prot_t current = 0, maximum = 0;
+        kern_return_t kr = vm_remap(mach_task_self(), &rw, pool, 0, VM_FLAGS_ANYWHERE,
+                                    mach_task_self(), rx, FALSE, &current, &maximum, VM_INHERIT_NONE);
+        if (kr == KERN_SUCCESS) {
+            kr = vm_protect(mach_task_self(), rw, pool, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+            if (kr == KERN_SUCCESS && !script) {
+                kr = vm_protect(mach_task_self(), rx, pool, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+            }
+            if (kr == KERN_SUCCESS) {
+                // Verify that the two views really share a page; the FEX
+                // translator writes through RW and executes through RX.
+                volatile uint32_t *writable = (volatile uint32_t *)rw;
+                volatile const uint32_t *executable = (volatile const uint32_t *)rx;
+                *writable = 0x47424a54;
+                BOOL shared = *executable == 0x47424a54;
+                *writable = 0;
+                if (shared) {
+                    char value[32];
+                    snprintf(value, sizeof(value), "%llx", (unsigned long long)rx); setenv("WINE_IOS_JIT_RX", value, 1);
+                    snprintf(value, sizeof(value), "%llx", (unsigned long long)rw); setenv("WINE_IOS_JIT_RW", value, 1);
+                    snprintf(value, sizeof(value), "%llx", (unsigned long long)pool); setenv("WINE_IOS_JIT_SIZE", value, 1);
+                    fprintf(stderr, "GameBox Windows: JIT pool verified shared RX/RW %zu MiB rx=0x%llx rw=0x%llx\n",
+                            pool / (size_t)MiB, (unsigned long long)rx, (unsigned long long)rw);
+                    if (script) win.detach();
+                    setenv("MADEIRA_DETACHED", "1", 1);
+                    return YES;
+                }
+                fprintf(stderr, "GameBox Windows: JIT alias readback mismatch\n");
+            } else {
+                fprintf(stderr, "GameBox Windows: JIT protection failed kr=%d\n", kr);
+            }
+            vm_deallocate(mach_task_self(), rw, pool);
+        } else {
+            fprintf(stderr, "GameBox Windows: JIT RW alias failed kr=%d\n", kr);
+        }
+        vm_deallocate(mach_task_self(), rx, pool);
+        if (script) return NO;
     }
-    void *rx = win.prepareRX(NULL, pool);
-    uintptr_t a = (uintptr_t)rx;
-    if (!rx || a < 0x119000000ULL || (a < 0x8000000000ULL && a + pool > 0x7000000000ULL)) {
-        fprintf(stderr, "GameBox Windows: invalid JIT RX address\n");
-        return NO;
-    }
-    vm_address_t rw = 0;
-    vm_prot_t current = 0, maximum = 0;
-    kern_return_t kr = vm_remap(mach_task_self(), &rw, (vm_size_t)pool, 0, VM_FLAGS_ANYWHERE,
-                                mach_task_self(), (vm_address_t)rx, FALSE, &current, &maximum, VM_INHERIT_NONE);
-    if (kr != KERN_SUCCESS) { fprintf(stderr, "GameBox Windows: JIT RW alias failed %d\n", kr); return NO; }
-    kr = vm_protect(mach_task_self(), rw, (vm_size_t)pool, FALSE, VM_PROT_READ | VM_PROT_WRITE);
-    if (kr != KERN_SUCCESS) { vm_deallocate(mach_task_self(), rw, pool); return NO; }
-    char value[32];
-    snprintf(value, sizeof(value), "%llx", (unsigned long long)a); setenv("WINE_IOS_JIT_RX", value, 1);
-    snprintf(value, sizeof(value), "%llx", (unsigned long long)rw); setenv("WINE_IOS_JIT_RW", value, 1);
-    snprintf(value, sizeof(value), "%llx", (unsigned long long)pool); setenv("WINE_IOS_JIT_SIZE", value, 1);
-    fprintf(stderr, "GameBox Windows: debugger-backed JIT pool %zu MiB\n", pool / (1024 * 1024));
-    win.detach(); setenv("MADEIRA_DETACHED", "1", 1);
-    return YES;
+    return NO;
 }
 
 // Prepare the Wine prefix's bundled multimedia helpers and registry entries.
@@ -338,16 +393,26 @@ static BOOL GBWindowsPrepareResources(void) {
         [self startGame];
         return;
     }
-    NSURL *scriptURL = [NSBundle.mainBundle URLForResource:@"madeira-jit" withExtension:@"js"];
-    NSData *script = scriptURL ? [NSData dataWithContentsOfURL:scriptURL] : nil;
-    if (!script) { self.status.text = @"JIT 脚本缺失，请重新安装。"; return; }
     NSURLComponents *components = [[NSURLComponents alloc] init];
-    components.scheme = @"stikjit"; components.host = @"enable-jit";
-    components.queryItems = @[
+    UIApplication *application = UIApplication.sharedApplication;
+    components.scheme = [application canOpenURL:[NSURL URLWithString:@"stikdebug://"]] ? @"stikdebug" : @"stikjit";
+    components.host = @"enable-jit";
+    NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray arrayWithArray:@[
         [NSURLQueryItem queryItemWithName:@"pid" value:[NSString stringWithFormat:@"%d",getpid()]],
-        [NSURLQueryItem queryItemWithName:@"bundle-id" value:NSBundle.mainBundle.bundleIdentifier ?: @"com.gb.gamebox"],
-        [NSURLQueryItem queryItemWithName:@"script-data" value:[script base64EncodedStringWithOptions:0]]
-    ];
+        [NSURLQueryItem queryItemWithName:@"bundle-id" value:NSBundle.mainBundle.bundleIdentifier ?: @"com.gb.gamebox"]
+    ]];
+    BOOL scriptRequired = GBWindowsNeedsJITScript();
+    if (scriptRequired) {
+        NSURL *scriptURL = [NSBundle.mainBundle URLForResource:@"madeira-jit" withExtension:@"js"];
+        NSData *script = scriptURL ? [NSData dataWithContentsOfURL:scriptURL] : nil;
+        if (!script.length) { self.status.text = @"JIT 脚本缺失，请重新安装。"; return; }
+        [items addObject:[NSURLQueryItem queryItemWithName:@"script-data" value:[script base64EncodedStringWithOptions:0]]];
+    }
+    components.queryItems = items;
+    components.percentEncodedQuery = [components.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
+    if (!components.URL) { self.status.text = @"无法生成 JIT 启动请求。"; return; }
+    fprintf(stderr, "GameBox Windows: StikDebug request scheme=%s customScript=%d\n",
+            components.scheme.UTF8String, scriptRequired);
     if (!gb_windows_record_jit_handoff(gbWindowsDocuments)) {
         self.status.text = @"无法保存 JIT 启动状态，请检查手机可用空间。";
         return;
@@ -356,7 +421,7 @@ static BOOL GBWindowsPrepareResources(void) {
     self.awaitingJIT = YES; self.startButton.enabled = NO;
     self.jitStart = NSProcessInfo.processInfo.systemUptime;
     self.jitDeadline = self.jitStart + 180;
-    self.status.text = @"等待 StikDebug 连接并执行 JIT 脚本…";
+    self.status.text = scriptRequired ? @"等待 StikDebug 连接并执行 JIT 脚本…" : @"等待 StikDebug 授予 JIT 权限…";
     [UIApplication.sharedApplication openURL:components.URL options:@{} completionHandler:^(BOOL opened) {
         fprintf(stderr, "GameBox Windows: external JIT helper opened=%d pid=%d\n", opened, getpid());
         if (!opened && !self.started) {
@@ -378,7 +443,7 @@ static BOOL GBWindowsPrepareResources(void) {
     if (self.started || !win.debugged()) return;
     // Consume only after this process has confirmed JIT, before touching Wine.
     gb_windows_clear_jit_handoff(gbWindowsDocuments);
-    fprintf(stderr, "GameBox Windows: JIT handoff complete, starting Wine pid=%d\n", getpid());
+    fprintf(stderr, "GameBox Windows: JIT handoff complete, preparing Wine pid=%d\n", getpid());
     self.started = YES; self.awaitingJIT = NO;
     self.status.text = @"正在初始化独立 Windows 环境…";
     self.startButton.hidden = YES;
@@ -397,7 +462,7 @@ static BOOL GBWindowsPrepareResources(void) {
         }
         if (!GBWindowsPrepareResources()) { [self fail:@"Windows 媒体环境初始化失败。"]; return; }
         if (!GBWindowsAllocatePool()) {
-            [self fail:@"JIT 内存分配失败。请退出并重新启动 GameBox，确认 StikDebug 脚本运行。"]; return;
+            [self fail:@"JIT 内存分配或权限验证失败。请退出 Windows 引擎后重新启用 JIT，并检查日志。"]; return;
         }
         if (!win.reserveMemory()) { [self fail:@"无法为 Windows x64 运行时预留地址空间。"]; return; }
         if (win.startServer(gbWindowsPrefix.fileSystemRepresentation) != 0) {
