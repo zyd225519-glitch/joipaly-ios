@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "WindowsJITResume.h"
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <mach/mach.h>
@@ -17,6 +18,7 @@ static void *gbWindowsCore;
 static NSString *gbWindowsError;
 static NSString *gbWindowsPrefix;
 static NSString *gbWindowsExecutable;
+static NSString *gbWindowsDocuments;
 
 typedef struct {
     bool (*debugged)(void);
@@ -54,6 +56,7 @@ static GBWindowsFunctions win;
 } while (0)
 
 void gb_prepare_windows_runtime(NSString *docs) {
+    gbWindowsDocuments = docs;
     if (@available(iOS 18.0, *)) {} else {
         gbWindowsError = @"Windows Unity 引擎需要 iOS 18 或更新系统。";
         return;
@@ -307,12 +310,34 @@ static BOOL GBWindowsPrepareResources(void) {
         [self.controls.heightAnchor constraintEqualToConstant:37]
     ]];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick) userInfo:nil repeats:YES];
+    if (gbWindowsError) {
+        gb_windows_clear_jit_handoff(gbWindowsDocuments);
+        return;
+    }
+    NSTimeInterval deadline = gb_windows_jit_pending_deadline(gbWindowsDocuments);
+    BOOL alreadyDebugged = win.debugged();
+    if (deadline > 0 || alreadyDebugged) {
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        self.awaitingJIT = YES;
+        self.jitStart = now - 2;
+        self.jitDeadline = now + (deadline > 0 ? MAX(1, deadline - NSDate.date.timeIntervalSince1970) : 15);
+        self.startButton.enabled = !alreadyDebugged;
+        [self.startButton setTitle:@"重新启用 JIT" forState:UIControlStateNormal];
+        self.status.text = alreadyDebugged ? @"已检测到 JIT，正在恢复游戏启动…" : @"已恢复 Windows 游戏启动，等待 JIT；也可重新启用。";
+        fprintf(stderr, "GameBox Windows: resumed JIT handoff pending=%d debugged=%d pid=%d\n",
+                deadline > 0, alreadyDebugged, getpid());
+    }
 }
 - (void)keyDown:(UIButton *)button { if (self.running) win.key((int)button.tag, 1); }
 - (void)keyUp:(UIButton *)button { if (self.running) win.key((int)button.tag, 0); }
 
 - (void)beginJIT {
-    if (self.started || gbWindowsError || self.awaitingJIT) return;
+    if (self.started || gbWindowsError || (self.awaitingJIT && !self.startButton.enabled)) return;
+    if (win.debugged()) {
+        fprintf(stderr, "GameBox Windows: JIT already enabled; skipping helper relaunch\n");
+        [self startGame];
+        return;
+    }
     NSURL *scriptURL = [NSBundle.mainBundle URLForResource:@"madeira-jit" withExtension:@"js"];
     NSData *script = scriptURL ? [NSData dataWithContentsOfURL:scriptURL] : nil;
     if (!script) { self.status.text = @"JIT 脚本缺失，请重新安装。"; return; }
@@ -323,12 +348,19 @@ static BOOL GBWindowsPrepareResources(void) {
         [NSURLQueryItem queryItemWithName:@"bundle-id" value:NSBundle.mainBundle.bundleIdentifier ?: @"com.gb.gamebox"],
         [NSURLQueryItem queryItemWithName:@"script-data" value:[script base64EncodedStringWithOptions:0]]
     ];
+    if (!gb_windows_record_jit_handoff(gbWindowsDocuments)) {
+        self.status.text = @"无法保存 JIT 启动状态，请检查手机可用空间。";
+        return;
+    }
+    fprintf(stderr, "GameBox Windows: JIT handoff requested pid=%d\n", getpid());
     self.awaitingJIT = YES; self.startButton.enabled = NO;
     self.jitStart = NSProcessInfo.processInfo.systemUptime;
     self.jitDeadline = self.jitStart + 180;
     self.status.text = @"等待 StikDebug 连接并执行 JIT 脚本…";
     [UIApplication.sharedApplication openURL:components.URL options:@{} completionHandler:^(BOOL opened) {
-        if (!opened) {
+        fprintf(stderr, "GameBox Windows: external JIT helper opened=%d pid=%d\n", opened, getpid());
+        if (!opened && !self.started) {
+            gb_windows_clear_jit_handoff(gbWindowsDocuments);
             self.awaitingJIT = NO; self.startButton.enabled = YES;
             self.status.text = @"无法打开 StikDebug。请安装并配置 StikDebug 后重试。";
         }
@@ -343,7 +375,10 @@ static BOOL GBWindowsPrepareResources(void) {
     });
 }
 - (void)startGame {
-    if (self.started) return;
+    if (self.started || !win.debugged()) return;
+    // Consume only after this process has confirmed JIT, before touching Wine.
+    gb_windows_clear_jit_handoff(gbWindowsDocuments);
+    fprintf(stderr, "GameBox Windows: JIT handoff complete, starting Wine pid=%d\n", getpid());
     self.started = YES; self.awaitingJIT = NO;
     self.status.text = @"正在初始化独立 Windows 环境…";
     self.startButton.hidden = YES;
@@ -385,6 +420,8 @@ static BOOL GBWindowsPrepareResources(void) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (self.awaitingJIT) {
         if (now >= self.jitDeadline) {
+            gb_windows_clear_jit_handoff(gbWindowsDocuments);
+            fprintf(stderr, "GameBox Windows: JIT handoff timed out pid=%d\n", getpid());
             self.awaitingJIT = NO; self.startButton.enabled = YES; self.status.text = @"JIT 等待超时，请重试。";
         } else if (now > self.jitStart + 2 && UIApplication.sharedApplication.applicationState == UIApplicationStateActive && win.debugged()) {
             [self startGame];
@@ -401,6 +438,7 @@ static BOOL GBWindowsPrepareResources(void) {
 }
 - (void)closeGame {
     if (self.leaving) return;
+    gb_windows_clear_jit_handoff(gbWindowsDocuments);
     if (self.started && !self.bootFinished) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"启动仍在进行" message:@"强制退出将中断本次启动。" preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];

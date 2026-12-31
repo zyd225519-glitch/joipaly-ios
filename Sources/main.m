@@ -167,6 +167,7 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
     return run(argc, argv, rgssRun);
 }
 
+#import "WindowsJITResume.h"
 extern void gb_prepare_windows_runtime(NSString *docs);
 
 int main(int argc, char *argv[]) {
@@ -175,10 +176,16 @@ int main(int argc, char *argv[]) {
         NSString *rgssMarker = [docs stringByAppendingPathComponent:@"rgss_mode"];
         NSString *renpyMarker = [docs stringByAppendingPathComponent:@"renpy_mode"];
         NSString *windowsMarker = [docs stringByAppendingPathComponent:@"windows_mode"];
-        if ([NSFileManager.defaultManager fileExistsAtPath:windowsMarker]) {
+        BOOL newWindowsLaunch = [NSFileManager.defaultManager fileExistsAtPath:windowsMarker];
+        BOOL otherNativeLaunch = [NSFileManager.defaultManager fileExistsAtPath:rgssMarker] ||
+                                 [NSFileManager.defaultManager fileExistsAtPath:renpyMarker];
+        if (otherNativeLaunch && !newWindowsLaunch) gb_windows_clear_jit_handoff(docs);
+        BOOL resumeWindows = !otherNativeLaunch && gb_windows_jit_pending_deadline(docs) > 0;
+        if (newWindowsLaunch || resumeWindows) {
+            if (newWindowsLaunch) gb_windows_clear_jit_handoff(docs);
             [NSFileManager.defaultManager removeItemAtPath:windowsMarker error:nil];
             redirectLog(docs, @"windows-runtime.log");
-            fprintf(stderr, "\n--- GameBox Windows Unity runtime launch ---\n");
+            fprintf(stderr, "\n--- GameBox Windows Unity runtime launch (%s, pid=%d) ---\n", newWindowsLaunch ? "selected" : "JIT continuation", getpid());
             gb_prepare_windows_runtime(docs);
             return UIApplicationMain(argc, argv, nil, @"GBWindowsAppDelegate");
         } else if ([NSFileManager.defaultManager fileExistsAtPath:rgssMarker]) {

@@ -39,6 +39,11 @@ jobs:
           swiftc Sources/UnityWindowsLayout.swift tests/UnityLayoutTest.swift -o "$RUNNER_TEMP/test-unity"
           "$RUNNER_TEMP/test-unity"
 
+      - name: Test Windows JIT handoff persistence
+        run: |
+          clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsJITResume.m tests/WindowsJITResumeTest.m -o "$RUNNER_TEMP/test-jit-handoff"
+          "$RUNNER_TEMP/test-jit-handoff"
+
       - name: Restore Ren'Py SDK archives
         id: renpy-cache
         uses: actions/cache/restore@v4
