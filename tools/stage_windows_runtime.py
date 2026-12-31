@@ -10,6 +10,9 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import struct
+import subprocess
+import sys
 import zipfile
 
 SHA256 = "1934922a1fcf1509e305a29d6f0d26579a4318ba95dfcf5b406d5e38f88c9763"
@@ -20,6 +23,39 @@ DIRECTORIES = {
     "MediaRuntime", "ControllerRuntime", "d3d12", "legal", "licenses", "Notices", "StikJITNotices",
 }
 FILES = {"prefix-template.tar.gz", "madeira-jit.js", "cacert.pem", "default.metallib"}
+
+# The pinned ARM64 image was linked against an SDK exposing pipe2 as a weak
+# import. iOS 18.6 leaves that symbol unresolved. Both callers already contain
+# the POSIX pipe/fcntl fallback, so select it directly (equivalent to building
+# those two functions without HAVE_PIPE2). The full image digest and original
+# instructions prevent applying this patch to another build or architecture.
+NATIVE_SHA256 = "6869953ebed2c2c425c8d6d8d890167f39f3e89e1cb0138e63dba4f5cb4060bd"
+PIPE2_FALLBACKS = (
+    ("g_unix_open_pipe", 0xCBBE98, 0x9460778D, 0xCBBEB8),
+    ("server_pipe", 0x10A7D0C, 0x9450C7F0, 0x10A7D3C),
+)
+
+
+def patch_native_pipe_compatibility(path: Path) -> None:
+    data = bytearray(path.read_bytes())
+    if hashlib.sha256(data).hexdigest() != NATIVE_SHA256:
+        raise ValueError("Unexpected MadeiraNative image for iOS 18 pipe compatibility")
+    if struct.unpack_from("<II", data) != (0xFEEDFACF, 0x0100000C):
+        raise ValueError("Expected thin ARM64 MadeiraNative Mach-O")
+    for name, offset, original, target in PIPE2_FALLBACKS:
+        if struct.unpack_from("<I", data, offset)[0] != original:
+            raise ValueError(f"Unexpected instruction in {name}")
+        # ARM64 B imm26: preserve registers and take the existing fallback.
+        branch = 0x14000000 | ((target - offset) // 4 & 0x03FFFFFF)
+        struct.pack_into("<I", data, offset, branch)
+        print(f"MadeiraNative iOS 18: {name} uses existing pipe/fcntl fallback")
+    path.write_bytes(data)
+    # The unsigned IPA will be re-signed by SideStore. Refresh the framework's
+    # ad-hoc signature now so its code directory matches the patched image.
+    if sys.platform == "darwin":
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path.parent)], check=True)
+        subprocess.run(["codesign", "--verify", str(path.parent)], check=True)
+
 
 def stage(ipa: Path, app: Path) -> None:
     with ipa.open("rb") as source:
@@ -77,6 +113,7 @@ def stage(ipa: Path, app: Path) -> None:
         for key in required:
             if not (app / key).is_file():
                 raise FileNotFoundError(f"Missing staged Windows runtime: {key}")
+        patch_native_pipe_compatibility(app / "Frameworks/MadeiraNative.framework/MadeiraNative")
         (app / "GameBox-Windows-Source.txt").write_text(
             "GameBox Windows compatibility uses MadeiraNative from Iridium 0.2.0.\n"
             "Iridium and Madeira contributors retain their copyrights.\n"
@@ -84,7 +121,8 @@ def stage(ipa: Path, app: Path) -> None:
             "Iridium source revision b7e24f9fb4dd17f5d940c4763123f2b00d0e121f\n"
             "Iridium source: https://github.com/intraducine/iridium\n"
             "Madeira source: https://github.com/willfaust/Madeira\n"
-            "The associated license notices are included in legal/, licenses/ and Notices/.\n",
+            "The associated license notices are included in legal/, licenses/ and Notices/.\n"
+            "GameBox compatibility change: g_unix_open_pipe and server_pipe use their existing POSIX pipe/fcntl fallbacks; patch source in tools/stage_windows_runtime.py.\n",
             encoding="utf-8",
         )
         print(f"Staged {len(selected)} Windows runtime entries ({len(symlinks)} symbolic links)")

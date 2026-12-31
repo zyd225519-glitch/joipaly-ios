@@ -118,7 +118,8 @@ void gb_prepare_windows_runtime(NSString *docs) {
     win.logFile = (__typeof__(win.logFile))dlsym(gbWindowsCore, "wine_log_set_file");
     if (win.logFile) win.logFile([docs stringByAppendingPathComponent:@"windows-wine.log"].fileSystemRepresentation);
     win.trapHandler();
-    fprintf(stderr, "GameBox Windows Unity: MadeiraNative 0.2.0 loaded\n");
+    fprintf(stderr, "GameBox Windows Unity: MadeiraNative 0.2.0 loaded (POSIX pipe compatibility), system pipe2=%s\n",
+            dlsym(RTLD_DEFAULT, "pipe2") ? "available" : "unavailable");
 }
 
 // iOS 18 uses debugger-authorized VM protection changes. Newer systems
@@ -465,6 +466,7 @@ static BOOL GBWindowsPrepareResources(void) {
             [self fail:@"JIT 内存分配或权限验证失败。请退出 Windows 引擎后重新启用 JIT，并检查日志。"]; return;
         }
         if (!win.reserveMemory()) { [self fail:@"无法为 Windows x64 运行时预留地址空间。"]; return; }
+        fprintf(stderr, "GameBox Windows: starting Wine service; detailed log madeira-log.txt\n");
         if (win.startServer(gbWindowsPrefix.fileSystemRepresentation) != 0) {
             [self fail:@"Wine 服务启动失败。"]; return;
         }
