@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 // The pinned Iridium 0.2.0 MadeiraNative framework is loaded only in this mode.
 // The upstream public ABI and initialization sequence are documented in
@@ -238,6 +239,43 @@ static BOOL GBWindowsAllocatePool(void) {
     return NO;
 }
 
+// Read actual PE headers after signing/installing. An archive may have valid
+// ZIP entries but a resigner can turn a Unix alias into a small text file.
+static BOOL GBWindowsValidateBootModules(void) {
+    NSArray<NSString *> *modules = @[
+        @"aarch64-windows/ntdll.dll", @"arm64ec-windows/ntdll.dll",
+        @"arm64ec-windows/apisetschema.dll", @"arm64ec-windows/kernel32.dll",
+        @"arm64ec-windows/kernelbase.dll", @"arm64ec-windows/xtajit64.dll"
+    ];
+    for (NSString *module in modules) {
+        NSString *path = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:module];
+        FILE *file = fopen(path.fileSystemRepresentation, "rb");
+        unsigned char dos[64] = {0}, pe[6] = {0};
+        BOOL valid = NO;
+        if (file) {
+            if (fread(dos, 1, sizeof(dos), file) == sizeof(dos) && dos[0] == 'M' && dos[1] == 'Z') {
+                uint32_t offset = 0;
+                memcpy(&offset, dos + 60, sizeof(offset));
+                if (offset >= 64 && offset <= 1024 * 1024 && fseek(file, offset, SEEK_SET) == 0 &&
+                    fread(pe, 1, sizeof(pe), file) == sizeof(pe) && !memcmp(pe, "PE\0\0", 4)) {
+                    uint16_t machine = (uint16_t)pe[4] | ((uint16_t)pe[5] << 8);
+                    valid = [module hasSuffix:@"xtajit64.dll"] ? machine == 0x8664 : machine == 0xaa64;
+                    fprintf(stderr, "GameBox Windows boot PE %s machine=0x%04x valid=%d\n",
+                            module.UTF8String, machine, valid);
+                }
+            }
+            fclose(file);
+        }
+        if (!valid) {
+            fprintf(stderr,"GameBox Windows boot PE invalid or missing: %s\n",path.UTF8String);
+            GBProbeRecord([@"boot PE invalid: " stringByAppendingString:module]);
+            return NO;
+        }
+    }
+    GBProbeRecord(@"installed boot PE headers OK");
+    return YES;
+}
+
 // Prepare the Wine prefix's bundled multimedia helpers and registry entries.
 // The source game lives in a separate directory inside this prefix.
 static BOOL GBWindowsPrepareResources(void) {
@@ -366,7 +404,7 @@ static BOOL GBWindowsPrepareResources(void) {
     NSMutableData *winePending = [NSMutableData data], *playerPending = [NSMutableData data];
     NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
     uint64_t basePresent = win.presentCount(), baseSurface = win.surfacePresentCount();
-    __block BOOL sampled = NO;
+    __block BOOL sampled = NO, earlySampled = NO;
     NSMutableSet *seen = [NSMutableSet set];
     dispatch_queue_t queue = dispatch_queue_create("gamebox.windows.launch", DISPATCH_QUEUE_SERIAL);
     _launchMonitor = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -386,6 +424,10 @@ static BOOL GBWindowsPrepareResources(void) {
         if ([w containsString:@"sending init_first_thread"]) mark(@"Wine first thread requested");
         if ([w containsString:@"[init-peb]"]) mark(@"Windows process environment initialized");
         if ([w containsString:@"wine adopted"]) mark(@"Wine adopted FEX arena");
+        if ([w containsString:@"failed to load"] || [w containsString:@"wine exited with code 126"]) {
+            mark(@"Wine loader fatal error; inspect madeira-log.txt");
+            GBProbeRecord(@"Wine loader fatal error; inspect madeira-log.txt");
+        }
         if ([w containsString:@"[copy-verify] unityplayer.dll: ok"]) mark(@"UnityPlayer.dll executable pages verified");
         if (u.length) mark(@"Unity Player log active");
         if ([u containsString:@"gfxdevice:"]) mark(@"Unity graphics device initialization");
@@ -414,6 +456,14 @@ static BOOL GBWindowsPrepareResources(void) {
                 controller.status.text = saved ? @"等待游戏画面超过 30 秒，已保存线程栈。可继续等待或退出。" : @"等待游戏画面超过 30 秒，线程栈保存失败。可继续等待或退出。";
                 controller.closeButton.hidden = NO;
             });
+        }
+        if (!earlySampled && gbWindowsProbe && elapsed >= 5 && present == basePresent) {
+            earlySampled = YES;
+            NSString *earlyPath = [gbWindowsDocuments stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"windows-probe-%@-5s-stacks.txt",gbWindowsProbe]];
+            NSString *context = [NSString stringWithFormat:@"5s running=%d server=%d present=%llu surface=%llu stages=%@",
+                win.processRunning(),win.serverRunning(),present,surface,seen.allObjects];
+            if (GBWriteWindowsStacks(earlyPath,context)) mark(@"5s thread stacks saved");
         }
     });
     dispatch_resume(_launchMonitor);
@@ -613,6 +663,7 @@ static BOOL GBWindowsPrepareResources(void) {
         if (![NSFileManager.defaultManager fileExistsAtPath:registry]) {
             [self fail:@"Windows 初始环境创建失败。退出后检查日志。"]; return;
         }
+        if (!GBWindowsValidateBootModules()) { [self fail:@"Windows 启动 DLL 缺失或损坏，请检查日志。"]; return; }
         if (!GBWindowsPrepareResources()) { [self fail:@"Windows 媒体环境初始化失败。"]; return; }
         if (!GBWindowsAllocatePool()) {
             [self fail:@"JIT 内存分配或权限验证失败。请退出 Windows 引擎后重新启用 JIT，并检查日志。"]; return;

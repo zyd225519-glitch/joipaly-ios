@@ -35,6 +35,42 @@ PIPE2_FALLBACKS = (
     ("server_pipe", 0x10A7D0C, 0x9450C7F0, 0x10A7D3C),
 )
 
+# loader_ios.c fatal_error: the pinned function formats its message into x19,
+# sends it only to os_log, then calls pthread_exit(NULL). This abandons the
+# main WineProcessBridge thread without updating running/exit status.
+# Keep its varargs formatting and boundedly write the complete diagnostic to
+# stderr; then use the runtime's existing TLS-aware wine_ios_exit(126) helper.
+# The helper longjmps to WineProcessBridge's normal cleanup on its main thread
+# and retains the upstream pthread_exit fallback for other threads.
+LOADER_FATAL_OFFSET = 0x10982F4
+LOADER_FATAL_ORIGINAL = (
+    0x9000F9A0, 0xF9433C00, 0x52800201, 0x94510652,
+    0x340001E0, 0x9000A248, 0xFD46E500, 0xBD0003E0,
+    0xF80043F3, 0x90FF7B40, 0x91000000, 0x9000F9A1,
+    0xF9433C21, 0x9000EB43, 0x91396063, 0x910003E4,
+    0x52800202, 0x52800185, 0x945101D8, 0xD2800000,
+    0x945106E6,
+)
+LOADER_FATAL_REPLACEMENT = (
+    0xAA1303E0, 0x52808001, 0x94510896, 0xAA0003E2,
+    0xAA1303E1, 0x52800040, 0x94510985, 0x52800FC0,
+    0x94003ED7, 0xD503201F, 0xD503201F, 0xD503201F,
+    0xD503201F, 0xD503201F, 0xD503201F, 0xD503201F,
+    0xD503201F, 0xD503201F, 0xD503201F, 0xD503201F,
+    0xD503201F,
+)
+
+
+def patch_loader_fatal_exit(data: bytearray) -> None:
+    count = len(LOADER_FATAL_ORIGINAL)
+    if len(LOADER_FATAL_REPLACEMENT) != count:
+        raise ValueError("Unexpected loader fatal patch length")
+    actual = struct.unpack_from("<" + "I" * count, data, LOADER_FATAL_OFFSET)
+    if actual != LOADER_FATAL_ORIGINAL:
+        raise ValueError("Unexpected loader fatal_error implementation")
+    struct.pack_into("<" + "I" * count, data, LOADER_FATAL_OFFSET, *LOADER_FATAL_REPLACEMENT)
+    print("MadeiraNative: loader fatal errors use bounded stderr and Wine exit cleanup")
+
 
 def patch_native_pipe_compatibility(path: Path) -> None:
     data = bytearray(path.read_bytes())
@@ -49,6 +85,7 @@ def patch_native_pipe_compatibility(path: Path) -> None:
         branch = 0x14000000 | ((target - offset) // 4 & 0x03FFFFFF)
         struct.pack_into("<I", data, offset, branch)
         print(f"MadeiraNative iOS 18: {name} uses existing pipe/fcntl fallback")
+    patch_loader_fatal_exit(data)
     path.write_bytes(data)
     # The unsigned IPA will be re-signed by SideStore. Refresh the framework's
     # ad-hoc signature now so its code directory matches the patched image.
@@ -99,7 +136,16 @@ def stage(ipa: Path, app: Path) -> None:
         for target, value in symlinks:
             if os.path.isabs(value) or not (target.parent / value).resolve().is_relative_to(app):
                 raise ValueError(f"Unsafe runtime link: {target}")
-            target.symlink_to(value)
+            # App resigner/extractor handling of POSIX symlinks can vary.
+            # These are read-only PE aliases; ship the exact target bytes at
+            # every alias path so the native loader can open DLLs directly.
+            source = (target.parent / value).resolve()
+            if target.parent.name == "arm64ec-windows" and source.parent.name == "aarch64-windows":
+                if not source.is_file():
+                    raise ValueError(f"Missing Windows PE alias target: {source}")
+                shutil.copy2(source, target)
+            else:
+                target.symlink_to(value)
         required = [
             "Frameworks/MadeiraNative.framework/MadeiraNative",
             "arm64ec-windows/xtajit64.dll",
@@ -113,6 +159,11 @@ def stage(ipa: Path, app: Path) -> None:
         for key in required:
             if not (app / key).is_file():
                 raise FileNotFoundError(f"Missing staged Windows runtime: {key}")
+        for key in ("ntdll.dll", "apisetschema.dll", "kernel32.dll", "kernelbase.dll"):
+            alias = app / "arm64ec-windows" / key
+            source = app / "aarch64-windows" / key
+            if alias.is_symlink() or alias.read_bytes() != source.read_bytes():
+                raise ValueError(f"Invalid materialized Windows boot DLL: {key}")
         patch_native_pipe_compatibility(app / "Frameworks/MadeiraNative.framework/MadeiraNative")
         (app / "GameBox-Windows-Source.txt").write_text(
             "GameBox Windows compatibility uses MadeiraNative from Iridium 0.2.0.\n"
@@ -122,7 +173,8 @@ def stage(ipa: Path, app: Path) -> None:
             "Iridium source: https://github.com/intraducine/iridium\n"
             "Madeira source: https://github.com/willfaust/Madeira\n"
             "The associated license notices are included in legal/, licenses/ and Notices/.\n"
-            "GameBox compatibility change: g_unix_open_pipe and server_pipe use their existing POSIX pipe/fcntl fallbacks; patch source in tools/stage_windows_runtime.py.\n",
+            "GameBox compatibility change: g_unix_open_pipe and server_pipe use their existing POSIX pipe/fcntl fallbacks; patch source in tools/stage_windows_runtime.py.\n"
+            "GameBox compatibility change: materialize ARM64EC PE aliases and route loader fatal errors to stderr and the existing Wine exit helper.\n",
             encoding="utf-8",
         )
         print(f"Staged {len(selected)} Windows runtime entries ({len(symlinks)} symbolic links)")
