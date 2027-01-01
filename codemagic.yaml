@@ -24,6 +24,8 @@ workflows:
           "$TMPDIR/test-jit-handoff"
           clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsResourceRepair.m tests/WindowsResourceRepairTest.m -o "$TMPDIR/test-media-repair"
           "$TMPDIR/test-media-repair"
+          clang -fobjc-arc -framework Foundation -I Sources Sources/WindowsUnityMemoryConfig.m tests/WindowsUnityMemoryConfigTest.m -o "$TMPDIR/test-unity-memory"
+          "$TMPDIR/test-unity-memory"
       - name: Prepare Ren'Py runtime
         script: |
           set -euo pipefail

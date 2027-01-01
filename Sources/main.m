@@ -168,11 +168,21 @@ static int runRGSS(NSString *docs, int argc, char **argv) {
 }
 
 #import "WindowsJITResume.h"
+#import "WindowsUnityMemoryConfig.h"
 extern void gb_prepare_windows_runtime(NSString *docs);
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSError *recoveryError = nil;
+        if (!gb_windows_restore_unity_memory_config(docs, &recoveryError)) {
+            NSString *logPath = [docs stringByAppendingPathComponent:@"windows-runtime.log"];
+            FILE *log = fopen(logPath.fileSystemRepresentation, "a");
+            if (log) {
+                fprintf(log, "GameBox: Unity boot.config recovery pending: %s\n", recoveryError.localizedDescription.UTF8String ?: "unknown");
+                fclose(log);
+            }
+        }
         NSString *rgssMarker = [docs stringByAppendingPathComponent:@"rgss_mode"];
         NSString *renpyMarker = [docs stringByAppendingPathComponent:@"renpy_mode"];
         NSString *windowsMarker = [docs stringByAppendingPathComponent:@"windows_mode"];

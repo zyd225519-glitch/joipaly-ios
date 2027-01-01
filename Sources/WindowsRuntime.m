@@ -2,6 +2,7 @@
 #import "WindowsJITResume.h"
 #import "WindowsResourceRepair.h"
 #import "WindowsLaunchDiagnostics.h"
+#import "WindowsUnityMemoryConfig.h"
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <mach/mach.h>
@@ -21,6 +22,7 @@ static void *gbWindowsCore;
 static NSString *gbWindowsError;
 static NSString *gbWindowsPrefix;
 static NSString *gbWindowsExecutable;
+static NSString *gbWindowsHostExecutable;
 static NSString *gbWindowsDocuments;
 static NSString *gbWindowsProbe;
 static NSString *gbProbeGuestLog;
@@ -149,6 +151,7 @@ void gb_prepare_windows_runtime(NSString *docs) {
     }
     gbWindowsExecutable = [@"C:\\" stringByAppendingString:[[entry substringFromIndex:@"drive_c/".length]
                                                            stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
+    gbWindowsHostExecutable = executable;
     NSString *framework = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"MadeiraNative.framework/MadeiraNative"];
     gbWindowsCore = dlopen(framework.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!gbWindowsCore) {
@@ -268,6 +271,14 @@ static BOOL GBWindowsLimitUnityWorkers(void) {
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS &&
            info.max_address <= (32ULL << 30);
+}
+
+static void GBRestoreUnityMemoryConfig(void) {
+    NSError *error = nil;
+    if (!gb_windows_restore_unity_memory_config(gbWindowsDocuments, &error)) {
+        fprintf(stderr, "GameBox Windows: Unity boot.config recovery failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+        GBProbeRecord(@"Unity boot.config restore pending");
+    }
 }
 
 static BOOL GBWindowsValidRX(vm_address_t address, size_t length) {
@@ -548,6 +559,9 @@ static BOOL GBWindowsPrepareResources(void) {
             mark(@"FEX thread address allocation failed; inspect runtime log");
         }
         if (u.length) mark(@"Unity Player log active");
+        if ([u containsString:@"native crash reporting"] || [u containsString:@"crash!!!"]) {
+            mark(@"Unity Player reported a native crash before confirmed frame");
+        }
         if ([u containsString:@"gfxdevice:"]) mark(@"Unity graphics device initialization");
         if ([u containsString:@"direct3d 11"] || [u containsString:@"direct3d11"]) mark(@"Unity D3D11 reported");
         uint64_t present = win.presentCount(), surface = win.surfacePresentCount();
@@ -737,6 +751,7 @@ static BOOL GBWindowsPrepareResources(void) {
 }
 - (void)fail:(NSString *)message {
     dispatch_async(dispatch_get_main_queue(), ^{
+        GBRestoreUnityMemoryConfig();
         [self stopLaunchMonitor];
         self.bootFinished = YES;
         self.status.hidden = NO; self.status.text = message;
@@ -770,10 +785,11 @@ static BOOL GBWindowsPrepareResources(void) {
     NSString *player = [[gbWindowsPrefix stringByAppendingPathComponent:@"drive_c"] stringByAppendingPathComponent:playerName];
     NSString *guestLog = [@"C:\\" stringByAppendingString:playerName];
     BOOL plainProbe = gbWindowsProbe && ![gbWindowsProbe isEqualToString:@"unity"];
+    BOOL constrainedUnity = !plainProbe && GBWindowsLimitUnityWorkers();
     NSMutableArray<NSString *> *arguments = [NSMutableArray array];
     if (!plainProbe) {
         [arguments addObjectsFromArray:@[@"-force-d3d11", @"-logFile", guestLog]];
-        if (GBWindowsLimitUnityWorkers()) {
+        if (constrainedUnity) {
             [arguments addObjectsFromArray:@[@"-job-worker-count", @"2", @"-background-job-worker-count", @"2",
                                              @"-gc-helper-count", @"1"]];
             setenv("FEX_DISABLEL2CACHE", "1", 1);
@@ -805,6 +821,22 @@ static BOOL GBWindowsPrepareResources(void) {
             [self fail:@"JIT 内存分配或权限验证失败。请退出 Windows 引擎后重新启用 JIT，并检查日志。"]; return;
         }
         if (!GBWindowsReserveFEXArena()) { [self fail:@"无法为 Windows x64 运行时预留地址空间。"]; return; }
+        if (constrainedUnity) {
+            NSError *configError = nil;
+            BOOL profileApplied = NO;
+            if (!gb_windows_apply_unity_memory_config(gbWindowsDocuments, gbWindowsHostExecutable, &profileApplied, &configError)) {
+                fprintf(stderr, "GameBox Windows: Unity memory configuration failed: %s\n",
+                        configError.localizedDescription.UTF8String ?: "unknown");
+                NSError *restoreError = nil;
+                if (!gb_windows_restore_unity_memory_config(gbWindowsDocuments, &restoreError)) {
+                    [self fail:@"Unity 内存配置恢复失败，请检查 windows-runtime.log。"]; return;
+                }
+                GBProbeRecord(@"Unity memory profile failed; original configuration recovered");
+            } else {
+                GBProbeRecord(profileApplied ? @"Unity merged allocator profile applied; direct graphics enabled" :
+                                                @"Unity Player uses original boot.config (profile unsupported)");
+            }
+        }
         fprintf(stderr, "GameBox Windows: starting Wine service; detailed log madeira-log.txt\n");
         if (win.startServer(gbWindowsPrefix.fileSystemRepresentation) != 0) {
             [self fail:@"Wine 服务启动失败。"]; return;
@@ -851,6 +883,7 @@ static BOOL GBWindowsPrepareResources(void) {
         }
         if (!win.processRunning() && now - self.launchTime > 3) {
             int exitCode = win.exitCode();
+            GBRestoreUnityMemoryConfig();
             if (gbWindowsProbe) {
                 self.probeExited = YES;
                 GBProbeRecord([NSString stringWithFormat:@"wine_process_exit_code=%d present=%llu surface=%llu status=0x%08x",exitCode,win.presentCount(),win.surfacePresentCount(),(unsigned int)exitCode]);
@@ -891,7 +924,14 @@ static BOOL GBWindowsPrepareResources(void) {
     win.requestClose();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         for (int attempt = 0; attempt < 40 && win.processRunning(); attempt++) [NSThread sleepForTimeInterval:0.2];
-        if (!win.processRunning()) { win.stopServer(); exit(0); }
+        if (!win.processRunning()) {
+            win.stopServer();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                GBRestoreUnityMemoryConfig();
+                exit(0);
+            });
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.leaving = NO; self.closeButton.enabled = YES;
             UIAlertController *a = [UIAlertController alertControllerWithTitle:@"游戏尚未关闭" message:@"请确认已保存进度，再强制退出。" preferredStyle:UIAlertControllerStyleAlert];
