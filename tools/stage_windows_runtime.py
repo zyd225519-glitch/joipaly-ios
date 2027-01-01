@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 import struct
@@ -84,6 +85,55 @@ DXMT_COMMAND_LENGTH_OFFSET = 0x306366C
 DXMT_COMMAND_LENGTH = 169522
 DXMT_COMMAND_SHA256 = "406da1833885b0c56c67876c6ecfb143de5275277b80d3a22c7f8c676a537684"
 DXMT_COMMAND_INSTRUCTION = 0x13CE13C
+
+# Each PE D3D11 module has its own command library, independent of the native
+# constructor. These offsets identify the pinned binaries and their array size
+# variables; keep all section addresses and unrelated bytes intact.
+DXMT_PE_COMMAND_LENGTH = 170898
+DXMT_PE_COMMAND_SHA256 = "a2ff41477817a6ce380da0acc3d2b2e0a7a66925b7f4864d8f8410a8520e8a08"
+DXMT_PE_MODULES = (
+    ("arm64ec-windows", 0x2C1014, 0x2EABA8, "e7db92f7ef72a8d0ecc3a68ebb3cee0359c1cf3ca5ab561fb19994557b26be17"),
+    ("aarch64-windows", 0x27D014, 0x2A6BA8, "66e65874ea727f21422157c9fde66d0a009ded3e0653c1b479528c5b6a771f05"),
+    ("i386-windows", 0x22B014, 0x254BA8, "848c70aff3ff319317799752d4e4dc15bdd3873b0416714fa13621033a30aa24"),
+)
+
+
+def dxmt_function_names(blob: bytes) -> set[bytes]:
+    names = set()
+    for match in re.finditer(b"NAME", blob):
+        start = match.end()
+        if start + 2 > len(blob):
+            continue
+        size = struct.unpack_from("<H", blob, start)[0]
+        name = blob[start + 2:start + 2 + size]
+        if 2 <= size <= 128 and len(name) == size and re.fullmatch(rb"[A-Za-z_][A-Za-z_0-9]*\x00", name):
+            names.add(name[:-1])
+    return names
+
+
+def patch_dxmt_pe_command_libraries(app: Path) -> None:
+    library = (app / "GameBoxDXMTCommand.metallib").read_bytes()
+    if not 1024 <= len(library) <= DXMT_PE_COMMAND_LENGTH or not library.startswith(b"MTLB"):
+        raise ValueError("Rebuilt DXMT command library does not fit the PE slot")
+    if struct.unpack_from("<Q", library, 16)[0] != len(library):
+        raise ValueError("Invalid rebuilt metallib length")
+    names = dxmt_function_names(library)
+    for arch, offset, length_offset, digest in DXMT_PE_MODULES:
+        path = app / arch / "d3d11.dll"
+        data = bytearray(path.read_bytes())
+        if data[:2] != b"MZ" or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"Unexpected pinned D3D11 image: {arch}")
+        end = offset + DXMT_PE_COMMAND_LENGTH
+        original = bytes(data[offset:end])
+        if (hashlib.sha256(original).hexdigest() != DXMT_PE_COMMAND_SHA256 or
+                struct.unpack_from("<I", data, length_offset)[0] != DXMT_PE_COMMAND_LENGTH):
+            raise ValueError(f"Unexpected embedded DXMT library: {arch}")
+        if len(names) != 40 or names != dxmt_function_names(original):
+            raise ValueError(f"DXMT command function mismatch: {arch}")
+        data[offset:end] = library.ljust(DXMT_PE_COMMAND_LENGTH, b"\0")
+        struct.pack_into("<I", data, length_offset, len(library))
+        path.write_bytes(data)
+        print(f"{arch}/d3d11.dll: embedded Metal 3.1 library, {len(library)} bytes, {len(names)} functions")
 
 
 def patch_dxmt_command_pointer(data: bytearray) -> None:
@@ -216,6 +266,7 @@ def stage(ipa: Path, app: Path) -> None:
             if alias.is_symlink() or alias.read_bytes() != source.read_bytes():
                 raise ValueError(f"Invalid materialized Windows boot DLL: {key}")
         build_dxmt_command_library(app)
+        patch_dxmt_pe_command_libraries(app)
         patch_native_pipe_compatibility(app / "Frameworks/MadeiraNative.framework/MadeiraNative")
         (app / "GameBox-Windows-Source.txt").write_text(
             "GameBox Windows compatibility uses MadeiraNative from Iridium 0.2.0.\n"
@@ -227,7 +278,7 @@ def stage(ipa: Path, app: Path) -> None:
             "The associated license notices are included in legal/, licenses/ and Notices/.\n"
             "GameBox compatibility change: g_unix_open_pipe and server_pipe use their existing POSIX pipe/fcntl fallbacks; patch source in tools/stage_windows_runtime.py.\n"
             "GameBox compatibility change: materialize ARM64EC PE aliases and route loader fatal errors to stderr and the existing Wine exit helper.\n"
-            "GameBox compatibility change: rebuilt dxmt_command.metal with MSL 3.1 for iOS 18, using its original MIT source and license. The native constructor reads the runtime resource pointer.\n",
+            "GameBox compatibility change: rebuilt dxmt_command.metal with MSL 3.1 for iOS 18, using its original MIT source and license. The native constructor reads the runtime resource pointer. The three D3D11 PE modules embed the same rebuilt library with corrected lengths.\n",
             encoding="utf-8",
         )
         print(f"Staged {len(selected)} Windows runtime entries ({len(symlinks)} symbolic links)")

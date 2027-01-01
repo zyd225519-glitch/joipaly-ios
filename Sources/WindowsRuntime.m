@@ -198,6 +198,62 @@ static BOOL GBWindowsNeedsJITScript(void) {
     return NO;
 }
 
+// On older iOS devices Wine's guest address ceiling is set by the FEX arena
+// base. Unity can exhaust that virtual range long before physical memory is
+// exhausted. Reserve the supported minimum FEX arena near the kernel limit,
+// after proving that a contiguous guest range exists immediately below it.
+static BOOL GBWindowsReserveFEXArena(void) {
+    if (GBWindowsNeedsJITScript() || (gbWindowsProbe && ![gbWindowsProbe isEqualToString:@"unity"])) {
+        return win.reserveMemory() != 0;
+    }
+    task_vm_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    const vm_size_t arenaSize = 1ULL << 30;
+    const vm_size_t guestSize = 4ULL << 30;
+    const vm_size_t totalSize = arenaSize + guestSize;
+    const vm_address_t floor = 4ULL << 30;
+    const vm_address_t step = 256ULL << 20;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
+        info.max_address > (32ULL << 30) || info.max_address < floor + totalSize) {
+        return win.reserveMemory() != 0;
+    }
+
+    vm_address_t candidate = (info.max_address - totalSize) & ~0xffffULL;
+    for (;;) {
+        vm_address_t probe = candidate;
+        if (vm_allocate(mach_task_self(), &probe, totalSize, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+            vm_address_t base = probe + guestSize;
+            if (probe != candidate || vm_protect(mach_task_self(), base, arenaSize, FALSE, VM_PROT_NONE) != KERN_SUCCESS) {
+                if (vm_deallocate(mach_task_self(), probe, totalSize) != KERN_SUCCESS) return NO;
+            } else {
+                if (vm_deallocate(mach_task_self(), probe, guestSize) != KERN_SUCCESS) {
+                    vm_deallocate(mach_task_self(), probe, totalSize);
+                    return NO;
+                }
+                char baseText[32], sizeText[32];
+                snprintf(baseText, sizeof(baseText), "%llx", (unsigned long long)base);
+                snprintf(sizeText, sizeof(sizeText), "%llx", (unsigned long long)arenaSize);
+                if (setenv("WINE_IOS_FEX_ARENA_BASE", baseText, 1) == 0 &&
+                    setenv("WINE_IOS_FEX_ARENA_SIZE", sizeText, 1) == 0) {
+                    fprintf(stderr, "[fex-arena] GameBox Unity guest-budgeted base=0x%s size=0x%s kernel-limit=0x%llx guest-headroom=0x%llx\n",
+                            baseText, sizeText, (unsigned long long)info.max_address, (unsigned long long)guestSize);
+                    GBProbeRecord(@"Unity VA budget: 1 GiB FEX, 4 GiB contiguous guest headroom verified");
+                    return YES;
+                }
+                unsetenv("WINE_IOS_FEX_ARENA_BASE");
+                unsetenv("WINE_IOS_FEX_ARENA_SIZE");
+                if (vm_deallocate(mach_task_self(), base, arenaSize) != KERN_SUCCESS) return NO;
+                break;
+            }
+        }
+        if (candidate < floor + step) break;
+        candidate -= step;
+    }
+    fprintf(stderr, "[fex-arena] GameBox Unity guest-budgeted reservation unavailable; using upstream policy\n");
+    GBProbeRecord(@"Unity VA budget unavailable; upstream reservation policy");
+    return win.reserveMemory() != 0;
+}
+
 static BOOL GBWindowsValidRX(vm_address_t address, size_t length) {
     return address >= 0x119000000ULL && address <= UINTPTR_MAX - length &&
         !(address < 0x8000000000ULL && address + length > 0x7000000000ULL);
@@ -717,7 +773,7 @@ static BOOL GBWindowsPrepareResources(void) {
         if (!GBWindowsAllocatePool()) {
             [self fail:@"JIT 内存分配或权限验证失败。请退出 Windows 引擎后重新启用 JIT，并检查日志。"]; return;
         }
-        if (!win.reserveMemory()) { [self fail:@"无法为 Windows x64 运行时预留地址空间。"]; return; }
+        if (!GBWindowsReserveFEXArena()) { [self fail:@"无法为 Windows x64 运行时预留地址空间。"]; return; }
         fprintf(stderr, "GameBox Windows: starting Wine service; detailed log madeira-log.txt\n");
         if (win.startServer(gbWindowsPrefix.fileSystemRepresentation) != 0) {
             [self fail:@"Wine 服务启动失败。"]; return;
