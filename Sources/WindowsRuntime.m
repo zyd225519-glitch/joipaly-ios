@@ -200,58 +200,74 @@ static BOOL GBWindowsNeedsJITScript(void) {
 
 // On older iOS devices Wine's guest address ceiling is set by the FEX arena
 // base. Unity can exhaust that virtual range long before physical memory is
-// exhausted. Reserve the supported minimum FEX arena near the kernel limit,
-// after proving that a contiguous guest range exists immediately below it.
+// exhausted. Prefer 1152 MiB for FEX when the guest still has room for eight
+// 512 MiB reserves at 12 GiB plus 256 MiB for high guest images and furniture.
+// Keep the 1 GiB fallback for other constrained address maps.
 static BOOL GBWindowsReserveFEXArena(void) {
     if (GBWindowsNeedsJITScript() || (gbWindowsProbe && ![gbWindowsProbe isEqualToString:@"unity"])) {
         return win.reserveMemory() != 0;
     }
     task_vm_info_data_t info = {0};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    const vm_size_t arenaSize = 1ULL << 30;
     const vm_size_t guestSize = 4ULL << 30;
-    const vm_size_t totalSize = arenaSize + guestSize;
+    const vm_size_t minimumArena = 1ULL << 30;
     const vm_address_t floor = 4ULL << 30;
     const vm_address_t step = 256ULL << 20;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
-        info.max_address > (32ULL << 30) || info.max_address < floor + totalSize) {
+        info.max_address > (32ULL << 30) || info.max_address < floor + guestSize + minimumArena) {
         return win.reserveMemory() != 0;
     }
 
-    vm_address_t candidate = (info.max_address - totalSize) & ~0xffffULL;
-    for (;;) {
-        vm_address_t probe = candidate;
-        if (vm_allocate(mach_task_self(), &probe, totalSize, VM_FLAGS_FIXED) == KERN_SUCCESS) {
-            vm_address_t base = probe + guestSize;
-            if (probe != candidate || vm_protect(mach_task_self(), base, arenaSize, FALSE, VM_PROT_NONE) != KERN_SUCCESS) {
-                if (vm_deallocate(mach_task_self(), probe, totalSize) != KERN_SUCCESS) return NO;
-            } else {
-                if (vm_deallocate(mach_task_self(), probe, guestSize) != KERN_SUCCESS) {
-                    vm_deallocate(mach_task_self(), probe, totalSize);
-                    return NO;
+    const vm_size_t arenaSizes[] = {1152ULL << 20, minimumArena};
+    for (size_t i = 0; i < sizeof(arenaSizes) / sizeof(arenaSizes[0]); ++i) {
+        const vm_size_t arenaSize = arenaSizes[i];
+        const vm_size_t totalSize = arenaSize + guestSize;
+        const vm_address_t candidateFloor = arenaSize > minimumArena ? 0x310000000ULL : floor;
+        if (info.max_address < candidateFloor + totalSize) continue;
+        vm_address_t candidate = (info.max_address - totalSize) & ~0xffffULL;
+        for (;;) {
+            vm_address_t probe = candidate;
+            if (vm_allocate(mach_task_self(), &probe, totalSize, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+                vm_address_t base = probe + guestSize;
+                if (probe != candidate || vm_protect(mach_task_self(), base, arenaSize, FALSE, VM_PROT_NONE) != KERN_SUCCESS) {
+                    if (vm_deallocate(mach_task_self(), probe, totalSize) != KERN_SUCCESS) return NO;
+                } else {
+                    if (vm_deallocate(mach_task_self(), probe, guestSize) != KERN_SUCCESS) {
+                        vm_deallocate(mach_task_self(), probe, totalSize);
+                        return NO;
+                    }
+                    char baseText[32], sizeText[32];
+                    snprintf(baseText, sizeof(baseText), "%llx", (unsigned long long)base);
+                    snprintf(sizeText, sizeof(sizeText), "%llx", (unsigned long long)arenaSize);
+                    if (setenv("WINE_IOS_FEX_ARENA_BASE", baseText, 1) == 0 &&
+                        setenv("WINE_IOS_FEX_ARENA_SIZE", sizeText, 1) == 0) {
+                        fprintf(stderr, "[fex-arena] GameBox Unity guest-budgeted base=0x%s size=0x%s kernel-limit=0x%llx guest-headroom=0x%llx\n",
+                                baseText, sizeText, (unsigned long long)info.max_address, (unsigned long long)guestSize);
+                        GBProbeRecord([NSString stringWithFormat:@"Unity VA budget: %llu MiB FEX, 4 GiB contiguous guest headroom verified",
+                                      (unsigned long long)(arenaSize >> 20)]);
+                        return YES;
+                    }
+                    unsetenv("WINE_IOS_FEX_ARENA_BASE");
+                    unsetenv("WINE_IOS_FEX_ARENA_SIZE");
+                    if (vm_deallocate(mach_task_self(), base, arenaSize) != KERN_SUCCESS) return NO;
+                    break;
                 }
-                char baseText[32], sizeText[32];
-                snprintf(baseText, sizeof(baseText), "%llx", (unsigned long long)base);
-                snprintf(sizeText, sizeof(sizeText), "%llx", (unsigned long long)arenaSize);
-                if (setenv("WINE_IOS_FEX_ARENA_BASE", baseText, 1) == 0 &&
-                    setenv("WINE_IOS_FEX_ARENA_SIZE", sizeText, 1) == 0) {
-                    fprintf(stderr, "[fex-arena] GameBox Unity guest-budgeted base=0x%s size=0x%s kernel-limit=0x%llx guest-headroom=0x%llx\n",
-                            baseText, sizeText, (unsigned long long)info.max_address, (unsigned long long)guestSize);
-                    GBProbeRecord(@"Unity VA budget: 1 GiB FEX, 4 GiB contiguous guest headroom verified");
-                    return YES;
-                }
-                unsetenv("WINE_IOS_FEX_ARENA_BASE");
-                unsetenv("WINE_IOS_FEX_ARENA_SIZE");
-                if (vm_deallocate(mach_task_self(), base, arenaSize) != KERN_SUCCESS) return NO;
-                break;
             }
+            if (candidate < candidateFloor + step) break;
+            candidate -= step;
         }
-        if (candidate < floor + step) break;
-        candidate -= step;
     }
     fprintf(stderr, "[fex-arena] GameBox Unity guest-budgeted reservation unavailable; using upstream policy\n");
     GBProbeRecord(@"Unity VA budget unavailable; upstream reservation policy");
     return win.reserveMemory() != 0;
+}
+
+static BOOL GBWindowsLimitUnityWorkers(void) {
+    if (GBWindowsNeedsJITScript()) return NO;
+    task_vm_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS &&
+           info.max_address <= (32ULL << 30);
 }
 
 static BOOL GBWindowsValidRX(vm_address_t address, size_t length) {
@@ -527,6 +543,10 @@ static BOOL GBWindowsPrepareResources(void) {
             GBProbeRecord(@"Wine loader fatal error; inspect madeira-log.txt");
         }
         if ([w containsString:@"[copy-verify] unityplayer.dll: ok"]) mark(@"UnityPlayer.dll executable pages verified");
+        if ([w containsString:@"[callret-geom]"]) mark(@"FEX call-return stack geometry reported");
+        if ([w containsString:@"fexalloc could not allocate"] || [u containsString:@"host map failed"]) {
+            mark(@"FEX thread address allocation failed; inspect runtime log");
+        }
         if (u.length) mark(@"Unity Player log active");
         if ([u containsString:@"gfxdevice:"]) mark(@"Unity graphics device initialization");
         if ([u containsString:@"direct3d 11"] || [u containsString:@"direct3d11"]) mark(@"Unity D3D11 reported");
@@ -749,9 +769,20 @@ static BOOL GBWindowsPrepareResources(void) {
     NSString *playerName = [NSString stringWithFormat:@"GameBox-Unity-%d.log", getpid()];
     NSString *player = [[gbWindowsPrefix stringByAppendingPathComponent:@"drive_c"] stringByAppendingPathComponent:playerName];
     NSString *guestLog = [@"C:\\" stringByAppendingString:playerName];
-    NSData *args = [NSJSONSerialization dataWithJSONObject:@[@"-force-d3d11", @"-logFile", guestLog] options:0 error:nil];
     BOOL plainProbe = gbWindowsProbe && ![gbWindowsProbe isEqualToString:@"unity"];
-    setenv("IRIDIUM_MADEIRA_ARGS_JSON", plainProbe ? "[]" : [[[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] UTF8String], 1);
+    NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+    if (!plainProbe) {
+        [arguments addObjectsFromArray:@[@"-force-d3d11", @"-logFile", guestLog]];
+        if (GBWindowsLimitUnityWorkers()) {
+            [arguments addObjectsFromArray:@[@"-job-worker-count", @"2", @"-background-job-worker-count", @"2",
+                                             @"-gc-helper-count", @"1"]];
+            setenv("FEX_DISABLEL2CACHE", "1", 1);
+            fprintf(stderr, "GameBox Windows: Unity thread budget job=2 background=2 gc-helper=1; FEX L1-only, callret=8 MiB\n");
+            GBProbeRecord(@"Unity thread budget job=2 background=2 gc-helper=1");
+        }
+    }
+    NSData *args = [NSJSONSerialization dataWithJSONObject:arguments options:0 error:nil];
+    setenv("IRIDIUM_MADEIRA_ARGS_JSON", [[[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] UTF8String], 1);
     [self observeLaunchWithPlayerLog:player];
     unsetenv("MADEIRA_ARGS");
     win.screenMode(1280,720);
@@ -822,11 +853,13 @@ static BOOL GBWindowsPrepareResources(void) {
             int exitCode = win.exitCode();
             if (gbWindowsProbe) {
                 self.probeExited = YES;
-                GBProbeRecord([NSString stringWithFormat:@"wine_process_exit_code=%d present=%llu surface=%llu",exitCode,win.presentCount(),win.surfacePresentCount()]);
+                GBProbeRecord([NSString stringWithFormat:@"wine_process_exit_code=%d present=%llu surface=%llu status=0x%08x",exitCode,win.presentCount(),win.surfacePresentCount(),(unsigned int)exitCode]);
                 BOOL entryPass = [gbWindowsProbe isEqualToString:@"entry"] && exitCode == 37 &&
                     [self.lastGuestLog containsString:@"ENTRY_OK"];
                 BOOL d3dPass = [gbWindowsProbe isEqualToString:@"d3d11"] && exitCode == 38 &&
-                    [self.lastGuestLog containsString:@"TOTAL_PRESENT="];
+                    [self.lastGuestLog containsString:@"TOTAL_PRESENT="] &&
+                    [self.lastGuestLog containsString:@"GPU_CLEANUP_OK"] &&
+                    [self.lastGuestLog containsString:@"PROCESS_TERMINATE_REQUEST=38"];
                 if (entryPass || d3dPass) GBProbeRecord(@"GUEST_PROBE_PASS");
                 else if (![gbWindowsProbe isEqualToString:@"unity"]) GBProbeRecord(@"GUEST_PROBE_FAILED");
             }

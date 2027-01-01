@@ -32,4 +32,7 @@ for path in (dest / "entry/entry.exe", dest / "d3d11/d3d11.exe", unity / "15 Puz
 assert (unity / "UnityPlayer.dll").is_file()
 assert (unity / "15 Puzzle_Data/Managed/Assembly-CSharp.dll").is_file()
 assert (unity / "MonoBleedingEdge").is_dir()
+graphics_probe = (dest / "d3d11/d3d11.exe").read_bytes()
+assert b"GPU_CLEANUP_OK" in graphics_probe and b"PROCESS_TERMINATE_REQUEST=%d" in graphics_probe
+assert b"TerminateProcess" in graphics_probe
 print("All three Windows probes packaged")

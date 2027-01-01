@@ -86,12 +86,29 @@ int main(void) {
     result = presented >= 120 ? 38 : 97;
 done:
     fprintf(logFile, "LAST_HRESULT=0x%08lx\nEXPECTED_EXIT=%d\n", (unsigned long)hr,result);
-    fclose(logFile);
+    fflush(logFile);
+    if (context) {
+        ID3D11DeviceContext_ClearState(context);
+        ID3D11DeviceContext_Flush(context);
+    }
     if (view) ID3D11RenderTargetView_Release(view);
     if (buffer) ID3D11Texture2D_Release(buffer);
-    if (context) ID3D11DeviceContext_Release(context);
     if (swap) IDXGISwapChain_Release(swap);
+    if (context) ID3D11DeviceContext_Release(context);
     if (device) ID3D11Device_Release(device);
     DestroyWindow(window);
+    UnregisterClassW(wc.lpszClassName, instance);
+    record("GPU_CLEANUP_OK");
+    // This is an intentionally independent test process. All its GPU and
+    // window objects are released and the report is flushed before requesting
+    // the usual Windows self-termination. Wine's Unix side then owns teardown.
+    // Avoid re-entering the failing PE DLL_PROCESS_DETACH chain on iOS.
+    fprintf(logFile, "PROCESS_TERMINATE_REQUEST=%d\n", result);
+    fclose(logFile);
+    if (TerminateProcess(GetCurrentProcess(), (UINT)result)) {
+        // Normally this never returns. Keep the fallback bounded if a Wine
+        // backend reports success before the process has actually stopped.
+        Sleep(1000);
+    }
     return result;
 }

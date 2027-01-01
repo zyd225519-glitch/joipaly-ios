@@ -1,10 +1,12 @@
-Windows diagnostics for GameBox 0.5.6
+Windows diagnostics for GameBox 0.6.0
 
 entry.exe and d3d11.exe are original startup probes compiled from entry.c
 and d3d11.c with LLVM-MinGW 20261215 UCRT x86_64. The entry probe imports
 only KERNEL32 and uses a direct PE entry point. The D3D11 probe creates a
 window, alternates blue and green for 12 seconds, and logs successful
-Present calls, mouse-down events and the terminal HRESULT.
+Present calls, mouse-down events and the terminal HRESULT. It clears and
+flushes D3D11 state, releases the graphics and window objects, logs cleanup,
+then requests self-termination with its actual exit code.
 
 Build commands:
 x86_64-w64-mingw32-clang -O2 -fno-stack-protector -nostdlib -Wl,--entry,entry -Wl,--subsystem,console entry.c -lkernel32 -o payload/entry/entry.exe

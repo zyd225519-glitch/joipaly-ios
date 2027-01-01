@@ -41,6 +41,15 @@ enum WindowsProbe: String, CaseIterable, Identifiable {
             }
             try fm.moveItem(at: temporary, to: folder)
         }
+        if self == .d3d11 {
+            // The probe can already exist in Documents from an older build.
+            // Refresh just the executable so the revised teardown is tested.
+            let bundled = try Data(contentsOf: source.appendingPathComponent(executable))
+            let installed = folder.appendingPathComponent(executable)
+            if (try? Data(contentsOf: installed)) != bundled {
+                try bundled.write(to: installed, options: .atomic)
+            }
+        }
         let target = ["prefix": prefix, "entry": entry, "probe": rawValue]
         let data = try JSONSerialization.data(withJSONObject: target)
         try data.write(to: docs.appendingPathComponent("windows_target.json"), options: .atomic)

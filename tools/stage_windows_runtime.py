@@ -97,6 +97,57 @@ DXMT_PE_MODULES = (
     ("i386-windows", 0x22B014, 0x254BA8, "848c70aff3ff319317799752d4e4dc15bdd3873b0416714fa13621033a30aa24"),
 )
 
+# The pinned ARM64EC FEX allocates a 16 MiB call-return predictor stack per
+# translated thread. Its emitted JIT bounds are [base+2 MiB, base+6 MiB),
+# with the initial pointer at base+4 MiB. An 8 MiB allocation preserves that
+# geometry and both guard pages. Update the reservation, commit, zero scrub,
+# exception bounds, full-range cache reset and diagnostics together. The
+# native framework's separate FEX implementation is intentionally untouched.
+FEX_ARM64EC_SHA256 = "db392f2bf751410e30bea45f34395ecc892a3330b91002596dcc10d272a6b03e"
+FEX_CALLRET_PATCHES = (
+    # ResetCallRetStack: decommit, recommit, full-range byte counters and log.
+    (0x00F924, 0x52A02001, 0x52A01001),
+    (0x00F944, 0x52A02001, 0x52A01001),
+    (0x00F9E4, 0x52A02009, 0x52A01009),
+    (0x00FA2C, 0x52A0200A, 0x52A0100A),
+    (0x00FAE8, 0x52A0200A, 0x52A0100A),
+    (0x00FBBC, 0x5288000C, 0x5284000C),
+    # CompileBlock: diagnose only addresses inside the real reservation.
+    (0x0130CC, 0x52A0201A, 0x52A0101A),
+    (0x013104, 0x52A0201A, 0x52A0101A),
+    (0x01314C, 0x52A02009, 0x52A01009),
+    # InitializeThread: 8 MiB + 2 guard pages, commit and zero scrub.
+    (0x10A650, 0x72A0201B, 0x72A0101B),
+    (0x10A6B0, 0x72A02002, 0x72A01002),
+    (0x10A704, 0x72A02002, 0x72A01002),
+    (0x10A730, 0x72A02001, 0x72A01001),
+    (0x10A7C8, 0x52A02001, 0x52A01001),
+    (0x10A7E8, 0x52A02008, 0x52A01008),
+    (0x10A85C, 0xF17FF2DF, 0xF15FF2DF),
+    (0x10A8EC, 0x52A02008, 0x52A01008),
+    # HandleAccessViolation, including its inlined frontend copy.
+    (0x10AA40, 0x72A02009, 0x72A01009),
+    (0x10BF7C, 0x72A02008, 0x72A01008),
+)
+
+
+def patch_fex_callret_stack(app: Path) -> None:
+    path = app / "arm64ec-windows/xtajit64.dll"
+    data = bytearray(path.read_bytes())
+    if hashlib.sha256(data).hexdigest() != FEX_ARM64EC_SHA256:
+        raise ValueError("Unexpected ARM64EC FEX image for call-return stack patch")
+    for offset, expected, replacement in FEX_CALLRET_PATCHES:
+        if struct.unpack_from("<I", data, offset)[0] != expected:
+            raise ValueError(f"Unexpected FEX instruction at {offset:#x}")
+        struct.pack_into("<I", data, offset, replacement)
+    # GetInfoThread's vector: allocation base - one page, end + one page.
+    bounds_offset = 0x365B10
+    if struct.unpack_from("<qq", data, bounds_offset) != (-0x1000, 0x1001000):
+        raise ValueError("Unexpected FEX call-return stack bounds")
+    struct.pack_into("<qq", data, bounds_offset, -0x1000, 0x801000)
+    path.write_bytes(data)
+    print("ARM64EC FEX: 8 MiB call-return stack, original 2..6 MiB guard window and 4 MiB initial pointer")
+
 
 def dxmt_function_names(blob: bytes) -> set[bytes]:
     names = set()
@@ -267,6 +318,7 @@ def stage(ipa: Path, app: Path) -> None:
                 raise ValueError(f"Invalid materialized Windows boot DLL: {key}")
         build_dxmt_command_library(app)
         patch_dxmt_pe_command_libraries(app)
+        patch_fex_callret_stack(app)
         patch_native_pipe_compatibility(app / "Frameworks/MadeiraNative.framework/MadeiraNative")
         (app / "GameBox-Windows-Source.txt").write_text(
             "GameBox Windows compatibility uses MadeiraNative from Iridium 0.2.0.\n"
@@ -278,7 +330,8 @@ def stage(ipa: Path, app: Path) -> None:
             "The associated license notices are included in legal/, licenses/ and Notices/.\n"
             "GameBox compatibility change: g_unix_open_pipe and server_pipe use their existing POSIX pipe/fcntl fallbacks; patch source in tools/stage_windows_runtime.py.\n"
             "GameBox compatibility change: materialize ARM64EC PE aliases and route loader fatal errors to stderr and the existing Wine exit helper.\n"
-            "GameBox compatibility change: rebuilt dxmt_command.metal with MSL 3.1 for iOS 18, using its original MIT source and license. The native constructor reads the runtime resource pointer. The three D3D11 PE modules embed the same rebuilt library with corrected lengths.\n",
+            "GameBox compatibility change: rebuilt dxmt_command.metal with MSL 3.1 for iOS 18, using its original MIT source and license. The native constructor reads the runtime resource pointer. The three D3D11 PE modules embed the same rebuilt library with corrected lengths.\n"
+            "GameBox compatibility change: ARM64EC FEX call-return predictor stacks reserve and reset 8 MiB while preserving the original guard window and initial pointer. Exact pinned-image patch in tools/stage_windows_runtime.py.\n",
             encoding="utf-8",
         )
         print(f"Staged {len(selected)} Windows runtime entries ({len(symlinks)} symbolic links)")
