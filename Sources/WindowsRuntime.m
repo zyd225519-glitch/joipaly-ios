@@ -24,6 +24,44 @@ static NSString *gbWindowsExecutable;
 static NSString *gbWindowsDocuments;
 static NSString *gbWindowsProbe;
 static NSString *gbProbeGuestLog;
+static NSData *gbDXMTCommandLibrary;
+
+// The pinned constructor is patched at packaging time to read the pointer
+// and size from its exported writable data slots. Keep the immutable library
+// alive for the whole independent Windows process.
+static BOOL GBInstallDXMTCommandLibrary(void) {
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"GameBoxDXMTCommand" withExtension:@"metallib"];
+    NSData *library = url ? [NSData dataWithContentsOfURL:url] : nil;
+    void *slot = dlsym(gbWindowsCore, "dxmt_command");
+    uint32_t *length = dlsym(gbWindowsCore, "dxmt_command_len");
+    if (!library || library.length < 1024 || library.length > UINT32_MAX ||
+        memcmp(library.bytes, "MTLB", 4) || !slot || !length ||
+        *length != 169522 || memcmp(slot, "MTLB", 4)) {
+        fprintf(stderr, "GameBox Windows: DXMT command library resource or ABI validation failed\n");
+        return NO;
+    }
+    gbDXMTCommandLibrary = library;
+    const void *bytes = library.bytes;
+    memcpy(slot, &bytes, sizeof(bytes));
+    *length = (uint32_t)library.length;
+    fprintf(stderr, "GameBox Windows: DXMT iOS 18 command library installed bytes=%zu\n",library.length);
+    return YES;
+}
+
+static BOOL GBValidateDXMTCommandLibrary(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device || !gbDXMTCommandLibrary) return NO;
+    dispatch_data_t data = dispatch_data_create(gbDXMTCommandLibrary.bytes,gbDXMTCommandLibrary.length,
+        dispatch_get_global_queue(QOS_CLASS_UTILITY,0),DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithData:data error:&error];
+    BOOL valid = library &&
+        [library.functionNames containsObject:@"clear_texture_2d_uint"] &&
+        [library.functionNames containsObject:@"cs_clear_buffer_uint"];
+    fprintf(stderr, "GameBox Windows: DXMT Metal 3.1 preflight valid=%d functions=%zu error=%s\n",
+        valid, library.functionNames.count, error.localizedDescription.UTF8String ?: "none");
+    return valid;
+}
 
 static void GBProbeRecord(NSString *message) {
     if (!gbWindowsProbe) return;
@@ -31,7 +69,7 @@ static void GBProbeRecord(NSString *message) {
     NSString *path = [gbWindowsDocuments stringByAppendingPathComponent:name];
     FILE *file = fopen(path.fileSystemRepresentation, "a");
     if (file) {
-        fprintf(file, "%s pid=%d %s\n", NSDate.date.description.UTF8String, getpid(), message.UTF8String);
+        fprintf(file, "epoch=%.3f pid=%d %s\n", NSDate.date.timeIntervalSince1970, getpid(), message.UTF8String);
         fclose(file);
     }
 }
@@ -116,6 +154,10 @@ void gb_prepare_windows_runtime(NSString *docs) {
     if (!gbWindowsCore) {
         const char *error = dlerror();
         gbWindowsError = [NSString stringWithFormat:@"Windows 运行框架加载失败：%s", error ?: "unknown"];
+        return;
+    }
+    if (!GBInstallDXMTCommandLibrary()) {
+        gbWindowsError = @"DXMT 命令库安装失败，请检查运行日志。";
         return;
     }
     GB_SYMBOL(debugged, "jit_check_debugged");
@@ -416,7 +458,7 @@ static BOOL GBWindowsPrepareResources(void) {
             if ([seen containsObject:stage]) return;
             [seen addObject:stage];
             FILE *f = fopen(trace.fileSystemRepresentation, "a");
-            if (f) { fprintf(f,"%s pid=%d +%.2fs %s\n", NSDate.date.description.UTF8String, getpid(), elapsed, stage.UTF8String); fclose(f); }
+            if (f) { fprintf(f,"epoch=%.3f pid=%d +%.2fs %s\n", NSDate.date.timeIntervalSince1970, getpid(), elapsed, stage.UTF8String); fclose(f); }
         };
         mark(@"launch monitor started");
         NSString *w = GBReadLaunchBytes(wine, &wineOffset, winePending);
@@ -664,6 +706,13 @@ static BOOL GBWindowsPrepareResources(void) {
             [self fail:@"Windows 初始环境创建失败。退出后检查日志。"]; return;
         }
         if (!GBWindowsValidateBootModules()) { [self fail:@"Windows 启动 DLL 缺失或损坏，请检查日志。"]; return; }
+        if (![gbWindowsProbe isEqualToString:@"entry"]) {
+            if (!GBValidateDXMTCommandLibrary()) {
+                [self fail:@"DXMT Metal 3.1 着色器验证失败，请检查 windows-runtime.log。"];
+                return;
+            }
+            GBProbeRecord(@"DXMT Metal 3.1 library accepted by device");
+        }
         if (!GBWindowsPrepareResources()) { [self fail:@"Windows 媒体环境初始化失败。"]; return; }
         if (!GBWindowsAllocatePool()) {
             [self fail:@"JIT 内存分配或权限验证失败。请退出 Windows 引擎后重新启用 JIT，并检查日志。"]; return;

@@ -1,34 +1,75 @@
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
 #import <mach/vm_region.h>
+#import <mach-o/loader.h>
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
 #import <unistd.h>
+#include <string.h>
 
 // Sample only this process. Avoid suspending threads that might own malloc or dyld locks.
-static BOOL GBAppendPC(NSMutableString *text, uintptr_t pc) {
-    vm_address_t region = (vm_address_t)pc;
-    vm_size_t length = 0;
-    vm_region_basic_info_data_64_t memory = {0};
-    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t object = MACH_PORT_NULL;
-    kern_return_t kr = vm_region_64(mach_task_self(), &region, &length, VM_REGION_BASIC_INFO_64,
-        (vm_region_info_t)&memory, &count, &object);
-    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
-    if (!pc || kr != KERN_SUCCESS || region > pc || pc - region >= length || !(memory.protection & VM_PROT_EXECUTE)) {
-        [text appendFormat:@"  %p (not executable; unwind stopped)\n",(void *)pc];
-        return NO;
+static BOOL GBIsImageCode(uintptr_t pc, const Dl_info *info) {
+    const struct mach_header_64 *header = info->dli_fbase;
+    if (!header || header->magic != MH_MAGIC_64) return NO;
+    const uint8_t *cursor = (const uint8_t *)(header + 1);
+    const uint8_t *end = cursor + header->sizeofcmds;
+    uint64_t textAddress = 0;
+    BOOL foundText = NO;
+    for (unsigned i=0; i<header->ncmds && cursor+sizeof(struct load_command)<=end; ++i) {
+        const struct load_command *command=(const struct load_command *)cursor;
+        if (command->cmdsize<sizeof(*command) || command->cmdsize>end-cursor) break;
+        if (command->cmd==LC_SEGMENT_64 && command->cmdsize>=sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *segment=(const struct segment_command_64 *)command;
+            if (!strncmp(segment->segname,"__TEXT",16)) { textAddress=segment->vmaddr; foundText=YES; break; }
+        }
+        cursor+=command->cmdsize;
     }
+    if (!foundText) return NO;
+    cursor=(const uint8_t *)(header+1);
+    uint64_t address=(uint64_t)(pc-(uintptr_t)header)+textAddress;
+    for (unsigned i=0; i<header->ncmds && cursor+sizeof(struct load_command)<=end; ++i) {
+        const struct load_command *command=(const struct load_command *)cursor;
+        if (command->cmdsize<sizeof(*command) || command->cmdsize>end-cursor) break;
+        if (command->cmd==LC_SEGMENT_64 && command->cmdsize>=sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *segment=(const struct segment_command_64 *)command;
+            if (address>=segment->vmaddr && address-segment->vmaddr<segment->vmsize)
+                return (segment->initprot & VM_PROT_EXECUTE)!=0;
+        }
+        cursor+=command->cmdsize;
+    }
+    return NO;
+}
+
+static BOOL GBAppendPC(NSMutableString *text, uintptr_t pc) {
     Dl_info info = {0};
-    if (pc && dladdr((void *)pc, &info) && info.dli_fname) {
-        [text appendFormat:@"  %p %s+0x%llx %s\n", (void *)pc, info.dli_fname,
-         (unsigned long long)(pc - (uintptr_t)info.dli_fbase), info.dli_sname ?: "?"];
-    } else [text appendFormat:@"  %p (executable mapping)\n", (void *)pc];
-    return YES;
+    if (pc && dladdr((void *)pc,&info) && info.dli_fname) {
+        if (!GBIsImageCode(pc,&info)) {
+            [text appendFormat:@"  %p (outside executable image segments; unwind stopped)\n",(void *)pc];
+            return NO;
+        }
+        [text appendFormat:@"  %p %s+0x%llx %s\n",(void *)pc,info.dli_fname,
+            (unsigned long long)(pc-(uintptr_t)info.dli_fbase),info.dli_sname ?: "?"];
+        return YES;
+    }
+    // Anonymous executable memory (such as the FEX JIT pool).
+    vm_address_t region=(vm_address_t)pc;
+    vm_size_t length=0;
+    vm_region_basic_info_data_64_t memory={0};
+    mach_msg_type_number_t count=VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object=MACH_PORT_NULL;
+    kern_return_t kr=vm_region_64(mach_task_self(),&region,&length,VM_REGION_BASIC_INFO_64,
+        (vm_region_info_t)&memory,&count,&object);
+    if (object!=MACH_PORT_NULL) mach_port_deallocate(mach_task_self(),object);
+    if (pc && kr==KERN_SUCCESS && region<=pc && pc-region<length && (memory.protection & VM_PROT_EXECUTE)) {
+        [text appendFormat:@"  %p (anonymous executable mapping)\n",(void *)pc];
+        return YES;
+    }
+    [text appendFormat:@"  %p (executable mapping not verified; unwind stopped)\n",(void *)pc];
+    return NO;
 }
 
 BOOL GBWriteWindowsStacks(NSString *path, NSString *context) {
-    NSMutableString *report = [NSMutableString stringWithFormat:@"%@ pid=%d %@\n", NSDate.date, getpid(), context];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"epoch=%.3f pid=%d %@\n", NSDate.date.timeIntervalSince1970, getpid(), context];
     thread_act_array_t threads = NULL;
     mach_msg_type_number_t count = 0;
     if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return NO;

@@ -72,6 +72,56 @@ def patch_loader_fatal_exit(data: bytearray) -> None:
     print("MadeiraNative: loader fatal errors use bounded stderr and Wine exit cleanup")
 
 
+# InternalCommandLibrary's constructor loads _dxmt_command_len and takes the
+# address of the original embedded command metallib. Its compiled bytes use
+# MSL 4.1, which iOS 18 rejects. Change the address calculation to load a
+# pointer from the first 8 bytes of that same writable __DATA slot.
+# GameBox installs the verified, immutable iOS 18 metallib data there before
+# Wine startup. This avoids imposing the original 169522-byte slot capacity
+# on the freshly compiled library, and does not affect other Metal libraries.
+DXMT_COMMAND_OFFSET = 0x303A038
+DXMT_COMMAND_LENGTH_OFFSET = 0x306366C
+DXMT_COMMAND_LENGTH = 169522
+DXMT_COMMAND_SHA256 = "406da1833885b0c56c67876c6ecfb143de5275277b80d3a22c7f8c676a537684"
+DXMT_COMMAND_INSTRUCTION = 0x13CE13C
+
+
+def patch_dxmt_command_pointer(data: bytearray) -> None:
+    if struct.unpack_from("<I", data, DXMT_COMMAND_LENGTH_OFFSET)[0] != DXMT_COMMAND_LENGTH:
+        raise ValueError("Unexpected DXMT command library size")
+    original = data[DXMT_COMMAND_OFFSET:DXMT_COMMAND_OFFSET + DXMT_COMMAND_LENGTH]
+    if hashlib.sha256(original).hexdigest() != DXMT_COMMAND_SHA256:
+        raise ValueError("Unexpected embedded DXMT command library")
+    # Validate the surrounding sequence: adrp x8, len page; ldr w1,[x8,#0x66c];
+    # adrp x0, data page; add x0,x0,#0x38; bl DispatchData_alloc_init.
+    expected = (0xB000E4A8, 0xB9466D01, 0x9000E360, 0x9100E000, 0x94019061)
+    if struct.unpack_from("<5I", data, DXMT_COMMAND_INSTRUCTION - 12) != expected:
+        raise ValueError("Unexpected DXMT InternalCommandLibrary constructor")
+    struct.pack_into("<I", data, DXMT_COMMAND_INSTRUCTION, 0xF9401C00)  # ldr x0,[x0,#0x38]
+    print("MadeiraNative: DXMT command library uses the iOS 18 resource supplied by GameBox")
+
+
+def build_dxmt_command_library(app: Path) -> None:
+    source_dir = Path(__file__).resolve().parents[1] / "NativeRuntime/dxmt"
+    source = source_dir / "dxmt_command.metal"
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="gamebox-dxmt-") as temporary:
+        air = Path(temporary) / "dxmt_command.air"
+        library = app / "GameBoxDXMTCommand.metallib"
+        subprocess.run([
+            "xcrun", "-sdk", "iphoneos", "metal", "--target=air64-apple-ios18.0",
+            "-std=metal3.1", "-c", str(source), "-o", str(air)
+        ], check=True)
+        subprocess.run(["xcrun", "-sdk", "iphoneos", "metallib", "-o", str(library), str(air)], check=True)
+        raw = library.read_bytes()
+        if not raw.startswith(b"MTLB") or len(raw) < 1024:
+            raise ValueError("Invalid rebuilt DXMT command library")
+        print(f"DXMT Metal 3.1 command library: {len(raw)} bytes sha256={hashlib.sha256(raw).hexdigest()}")
+        shutil.copy2(source_dir / "LICENSE", app / "GameBox-DXMT-LICENSE.txt")
+
+
 def patch_native_pipe_compatibility(path: Path) -> None:
     data = bytearray(path.read_bytes())
     if hashlib.sha256(data).hexdigest() != NATIVE_SHA256:
@@ -86,6 +136,7 @@ def patch_native_pipe_compatibility(path: Path) -> None:
         struct.pack_into("<I", data, offset, branch)
         print(f"MadeiraNative iOS 18: {name} uses existing pipe/fcntl fallback")
     patch_loader_fatal_exit(data)
+    patch_dxmt_command_pointer(data)
     path.write_bytes(data)
     # The unsigned IPA will be re-signed by SideStore. Refresh the framework's
     # ad-hoc signature now so its code directory matches the patched image.
@@ -164,6 +215,7 @@ def stage(ipa: Path, app: Path) -> None:
             source = app / "aarch64-windows" / key
             if alias.is_symlink() or alias.read_bytes() != source.read_bytes():
                 raise ValueError(f"Invalid materialized Windows boot DLL: {key}")
+        build_dxmt_command_library(app)
         patch_native_pipe_compatibility(app / "Frameworks/MadeiraNative.framework/MadeiraNative")
         (app / "GameBox-Windows-Source.txt").write_text(
             "GameBox Windows compatibility uses MadeiraNative from Iridium 0.2.0.\n"
@@ -174,7 +226,8 @@ def stage(ipa: Path, app: Path) -> None:
             "Madeira source: https://github.com/willfaust/Madeira\n"
             "The associated license notices are included in legal/, licenses/ and Notices/.\n"
             "GameBox compatibility change: g_unix_open_pipe and server_pipe use their existing POSIX pipe/fcntl fallbacks; patch source in tools/stage_windows_runtime.py.\n"
-            "GameBox compatibility change: materialize ARM64EC PE aliases and route loader fatal errors to stderr and the existing Wine exit helper.\n",
+            "GameBox compatibility change: materialize ARM64EC PE aliases and route loader fatal errors to stderr and the existing Wine exit helper.\n"
+            "GameBox compatibility change: rebuilt dxmt_command.metal with MSL 3.1 for iOS 18, using its original MIT source and license. The native constructor reads the runtime resource pointer.\n",
             encoding="utf-8",
         )
         print(f"Staged {len(selected)} Windows runtime entries ({len(symlinks)} symbolic links)")
