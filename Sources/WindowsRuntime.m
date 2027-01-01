@@ -21,6 +21,19 @@ static NSString *gbWindowsError;
 static NSString *gbWindowsPrefix;
 static NSString *gbWindowsExecutable;
 static NSString *gbWindowsDocuments;
+static NSString *gbWindowsProbe;
+static NSString *gbProbeGuestLog;
+
+static void GBProbeRecord(NSString *message) {
+    if (!gbWindowsProbe) return;
+    NSString *name = [NSString stringWithFormat:@"windows-probe-%@.log", gbWindowsProbe];
+    NSString *path = [gbWindowsDocuments stringByAppendingPathComponent:name];
+    FILE *file = fopen(path.fileSystemRepresentation, "a");
+    if (file) {
+        fprintf(file, "%s pid=%d %s\n", NSDate.date.description.UTF8String, getpid(), message.UTF8String);
+        fclose(file);
+    }
+}
 
 typedef struct {
     bool (*debugged)(void);
@@ -68,12 +81,18 @@ void gb_prepare_windows_runtime(NSString *docs) {
     NSDictionary *target = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![target isKindOfClass:NSDictionary.class]) { gbWindowsError = @"Windows 启动配置丢失。"; return; }
     NSString *prefix = target[@"prefix"], *entry = target[@"entry"];
+    NSString *probe = target[@"probe"];
+    NSDictionary *probeExecutables = @{@"entry":@"entry.exe", @"d3d11":@"d3d11.exe", @"unity":@"15 Puzzle.exe"};
+    BOOL probeValid = [probe isKindOfClass:NSString.class] && probeExecutables[probe] &&
+        [prefix isEqual:[@"WindowsDiagnostics/" stringByAppendingString:probe]] &&
+        [entry isEqual:[@"drive_c/GameBoxGame/" stringByAppendingString:probeExecutables[probe]]];
+    BOOL gameValid = [prefix isKindOfClass:NSString.class] && prefix.pathComponents.count == 2 &&
+        [prefix.pathComponents[0] isEqualToString:@"Games"] && [[NSUUID alloc] initWithUUIDString:prefix.lastPathComponent] && !probe;
     if (![prefix isKindOfClass:NSString.class] || ![entry isKindOfClass:NSString.class] ||
         ![entry hasPrefix:@"drive_c/GameBoxGame/"] || ![entry.pathExtension.lowercaseString isEqualToString:@"exe"] ||
         [prefix hasPrefix:@"/"] || [prefix.pathComponents containsObject:@".."] ||
         [entry.pathComponents containsObject:@".."] || [entry containsString:@"\\"] ||
-        prefix.pathComponents.count != 2 || ![prefix.pathComponents[0] isEqualToString:@"Games"] ||
-        ![[NSUUID alloc] initWithUUIDString:prefix.lastPathComponent]) {
+        !(probeValid || gameValid)) {
         gbWindowsError = @"Windows 游戏路径无效。"; return;
     }
     NSString *resolvedDocs = docs.stringByResolvingSymlinksInPath;
@@ -83,6 +102,11 @@ void gb_prepare_windows_runtime(NSString *docs) {
         ![executable hasPrefix:[gbWindowsPrefix stringByAppendingString:@"/drive_c/GameBoxGame/"]] ||
         ![NSFileManager.defaultManager fileExistsAtPath:executable]) {
         gbWindowsError = @"Windows 游戏文件不存在。"; return;
+    }
+    if (probeValid) {
+        gbWindowsProbe = probe;
+        gbProbeGuestLog = [executable.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"GameBoxProbe.log"];
+        GBProbeRecord(@"diagnostic selected");
     }
     gbWindowsExecutable = [@"C:\\" stringByAppendingString:[[entry substringFromIndex:@"drive_c/".length]
                                                            stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
@@ -322,7 +346,9 @@ static BOOL GBWindowsPrepareResources(void) {
 @property(nonatomic,strong) UIStackView *controls;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,assign) BOOL awaitingJIT, started, running, leaving, bootFinished;
-@property(nonatomic,assign) NSTimeInterval jitDeadline, jitStart, launchTime;
+@property(nonatomic,assign) NSTimeInterval jitDeadline, jitStart, launchTime, lastProbeHeartbeat;
+@property(nonatomic,copy) NSString *lastGuestLog;
+@property(nonatomic,assign) BOOL probeExited;
 @end
 
 @implementation GBWindowsController {
@@ -330,8 +356,10 @@ static BOOL GBWindowsPrepareResources(void) {
 }
 - (void)observeLaunchWithPlayerLog:(NSString *)player {
     NSString *wine = [gbWindowsDocuments stringByAppendingPathComponent:@"madeira-log.txt"];
-    NSString *trace = [gbWindowsDocuments stringByAppendingPathComponent:@"windows-launch.log"];
-    NSString *stacks = [gbWindowsDocuments stringByAppendingPathComponent:@"windows-black-screen-stacks.txt"];
+    NSString *trace = [gbWindowsDocuments stringByAppendingPathComponent:gbWindowsProbe ?
+        [NSString stringWithFormat:@"windows-probe-%@-stages.log",gbWindowsProbe] : @"windows-launch.log"];
+    NSString *stacks = [gbWindowsDocuments stringByAppendingPathComponent:gbWindowsProbe ?
+        [NSString stringWithFormat:@"windows-probe-%@-stacks.txt",gbWindowsProbe] : @"windows-black-screen-stacks.txt"];
     struct stat st;
     __block off_t wineOffset = stat(wine.fileSystemRepresentation, &st) == 0 ? st.st_size : 0;
     __block off_t playerOffset = 0;
@@ -365,8 +393,9 @@ static BOOL GBWindowsPrepareResources(void) {
         uint64_t present = win.presentCount(), surface = win.surfacePresentCount();
         if (surface > baseSurface) mark(@"window surface presented");
         if (present > basePresent) mark(@"graphics present counter advanced");
-        if (present > basePresent && playerOffset > 0) {
-            mark(@"Unity log active and graphics frame submitted");
+        BOOL nativeGraphicsProbe = [gbWindowsProbe isEqualToString:@"d3d11"];
+        if (present > basePresent && (playerOffset > 0 || nativeGraphicsProbe)) {
+            mark(nativeGraphicsProbe ? @"D3D11 graphics frame submitted" : @"Unity log active and graphics frame submitted");
             dispatch_async(dispatch_get_main_queue(), ^{
                 GBWindowsController *controller = weakSelf;
                 if (!controller.running) return;
@@ -417,6 +446,18 @@ static BOOL GBWindowsPrepareResources(void) {
     [self.closeButton setTitle:@"退出 Windows 引擎" forState:UIControlStateNormal];
     [self.closeButton addTarget:self action:@selector(closeGame) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[self.status,self.startButton,self.closeButton]];
+    if ([gbWindowsProbe isEqualToString:@"unity"] || [gbWindowsProbe isEqualToString:@"d3d11"]) {
+        UIButton *scene = [UIButton buttonWithType:UIButtonTypeSystem];
+        [scene setTitle:@"画面已显示" forState:UIControlStateNormal];
+        [scene addTarget:self action:@selector(confirmProbeScene:) forControlEvents:UIControlEventTouchUpInside];
+        [top addArrangedSubview:scene];
+        if ([gbWindowsProbe isEqualToString:@"unity"]) {
+            UIButton *touch = [UIButton buttonWithType:UIButtonTypeSystem];
+            [touch setTitle:@"拼图已响应触控" forState:UIControlStateNormal];
+            [touch addTarget:self action:@selector(confirmProbeTouch:) forControlEvents:UIControlEventTouchUpInside];
+            [top addArrangedSubview:touch];
+        }
+    }
     top.axis = UILayoutConstraintAxisVertical; top.spacing = 5;
     top.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:top];
@@ -465,6 +506,18 @@ static BOOL GBWindowsPrepareResources(void) {
         fprintf(stderr, "GameBox Windows: resumed JIT handoff pending=%d debugged=%d pid=%d\n",
                 deadline > 0, alreadyDebugged, getpid());
     }
+}
+- (void)confirmProbeScene:(UIButton *)button {
+    if (!self.running && !self.probeExited) return;
+    GBProbeRecord(@"USER_CONFIRMED_SCENE_VISIBLE");
+    [button setTitle:@"已记录画面" forState:UIControlStateNormal];
+    button.enabled = NO;
+}
+- (void)confirmProbeTouch:(UIButton *)button {
+    if (!self.running) return;
+    GBProbeRecord(@"USER_CONFIRMED_UNITY_TILE_MOVED");
+    [button setTitle:@"已记录触控" forState:UIControlStateNormal];
+    button.enabled = NO;
 }
 - (void)keyDown:(UIButton *)button { if (self.running) win.key((int)button.tag, 1); }
 - (void)keyUp:(UIButton *)button { if (self.running) win.key((int)button.tag, 0); }
@@ -519,6 +572,7 @@ static BOOL GBWindowsPrepareResources(void) {
         [self stopLaunchMonitor];
         self.bootFinished = YES;
         self.status.hidden = NO; self.status.text = message;
+        GBProbeRecord([@"launch failed: " stringByAppendingString:message]);
         self.surface.inputEnabled = NO; self.controls.hidden = YES;
         fprintf(stderr,"GameBox Windows failure: %s\n",message.UTF8String);
     });
@@ -529,6 +583,15 @@ static BOOL GBWindowsPrepareResources(void) {
     gb_windows_clear_jit_handoff(gbWindowsDocuments);
     fprintf(stderr, "GameBox Windows: JIT handoff complete, preparing Wine pid=%d\n", getpid());
     self.started = YES; self.awaitingJIT = NO;
+    if (gbWindowsProbe) {
+        GBProbeRecord(@"JIT confirmed; starting new diagnostic run");
+        if ([NSFileManager.defaultManager fileExistsAtPath:gbProbeGuestLog]) {
+            NSError *error = nil;
+            if (![NSFileManager.defaultManager removeItemAtPath:gbProbeGuestLog error:&error]) {
+                [self fail:@"无法重置诊断标记文件"]; return;
+            }
+        }
+    }
     self.status.text = @"正在初始化独立 Windows 环境…";
     self.startButton.hidden = YES;
     setenv("MADEIRA_EXE", gbWindowsExecutable.UTF8String, 1);
@@ -539,7 +602,8 @@ static BOOL GBWindowsPrepareResources(void) {
     NSString *player = [[gbWindowsPrefix stringByAppendingPathComponent:@"drive_c"] stringByAppendingPathComponent:playerName];
     NSString *guestLog = [@"C:\\" stringByAppendingString:playerName];
     NSData *args = [NSJSONSerialization dataWithJSONObject:@[@"-force-d3d11", @"-logFile", guestLog] options:0 error:nil];
-    setenv("IRIDIUM_MADEIRA_ARGS_JSON", [[[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] UTF8String], 1);
+    BOOL plainProbe = gbWindowsProbe && ![gbWindowsProbe isEqualToString:@"unity"];
+    setenv("IRIDIUM_MADEIRA_ARGS_JSON", plainProbe ? "[]" : [[[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] UTF8String], 1);
     [self observeLaunchWithPlayerLog:player];
     unsetenv("MADEIRA_ARGS");
     win.screenMode(1280,720);
@@ -562,6 +626,7 @@ static BOOL GBWindowsPrepareResources(void) {
         if (!win.serverRunning() || win.startProcess(gbWindowsPrefix.fileSystemRepresentation) != 0) {
             win.stopServer(); [self fail:@"Windows 游戏启动失败，请检查 windows-runtime.log。"]; return;
         }
+        GBProbeRecord(@"wine_process_start returned success");
         dispatch_async(dispatch_get_main_queue(), ^{
             self.bootFinished = YES;
             self.running = YES; self.launchTime = NSProcessInfo.processInfo.systemUptime;
@@ -585,10 +650,39 @@ static BOOL GBWindowsPrepareResources(void) {
         }
     }
     if (self.running) {
+        if (gbWindowsProbe) {
+            NSString *guest = [NSString stringWithContentsOfFile:gbProbeGuestLog encoding:NSUTF8StringEncoding error:nil];
+            if (guest.length && ![guest isEqualToString:self.lastGuestLog]) {
+                self.lastGuestLog = guest;
+                GBProbeRecord([@"guest markers:\n" stringByAppendingString:guest]);
+            }
+            if (now - self.lastProbeHeartbeat >= 5) {
+                self.lastProbeHeartbeat = now;
+                GBProbeRecord([NSString stringWithFormat:@"running=%d server=%d present=%llu surface=%llu",
+                    win.processRunning(),win.serverRunning(),win.presentCount(),win.surfacePresentCount()]);
+            }
+        }
         if (!win.processRunning() && now - self.launchTime > 3) {
+            int exitCode = win.exitCode();
+            if (gbWindowsProbe) {
+                self.probeExited = YES;
+                GBProbeRecord([NSString stringWithFormat:@"wine_process_exit_code=%d present=%llu surface=%llu",exitCode,win.presentCount(),win.surfacePresentCount()]);
+                BOOL entryPass = [gbWindowsProbe isEqualToString:@"entry"] && exitCode == 37 &&
+                    [self.lastGuestLog containsString:@"ENTRY_OK"];
+                BOOL d3dPass = [gbWindowsProbe isEqualToString:@"d3d11"] && exitCode == 38 &&
+                    [self.lastGuestLog containsString:@"TOTAL_PRESENT="];
+                if (entryPass || d3dPass) GBProbeRecord(@"GUEST_PROBE_PASS");
+                else if (![gbWindowsProbe isEqualToString:@"unity"]) GBProbeRecord(@"GUEST_PROBE_FAILED");
+            }
             [self stopLaunchMonitor]; self.running = NO; self.surface.inputEnabled = NO; self.controls.hidden = YES;
             self.status.hidden = NO;
-            self.status.text = [NSString stringWithFormat:@"游戏进程已退出（%d）。请退出引擎后重新打开 GameBox。",win.exitCode()];
+            if ([gbWindowsProbe isEqualToString:@"entry"]) {
+                self.status.text = [NSString stringWithFormat:@"入口测试结束，退出码 %d（预期 37）。已记录结果，请退出并重新打开 GameBox。",exitCode];
+            } else if ([gbWindowsProbe isEqualToString:@"d3d11"]) {
+                self.status.text = [NSString stringWithFormat:@"D3D11 测试结束，退出码 %d（预期 38）。请记录是否看到蓝绿交替画面。",exitCode];
+            } else {
+                self.status.text = [NSString stringWithFormat:@"游戏进程已退出（%d）。请退出引擎后重新打开 GameBox。",exitCode];
+            }
         }
     }
 }
@@ -602,6 +696,7 @@ static BOOL GBWindowsPrepareResources(void) {
         [self presentViewController:a animated:YES completion:nil]; return;
     }
     if (!self.running) exit(0);
+    GBProbeRecord(@"user requested exit");
     self.leaving = YES; self.closeButton.enabled = NO; self.surface.inputEnabled = NO;
     self.status.hidden = NO; self.status.text = @"正在退出游戏…";
     win.requestClose();

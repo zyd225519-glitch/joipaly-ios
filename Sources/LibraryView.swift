@@ -6,6 +6,7 @@ struct LibraryView: View {
     @EnvironmentObject var store: GameStore
 
     @State private var importing = false
+    @State private var showingWindowsProbes = false
     @StateObject private var importFlow = GameImportFlow()
     @State private var importError: String?
     @State private var playing: Game?
@@ -97,6 +98,12 @@ struct LibraryView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if #available(iOS 18.0, *) {
+                        Button { showingWindowsProbes = true } label: {
+                            Image(systemName: "stethoscope")
+                        }
+                        .accessibilityLabel("Windows 引擎诊断")
+                    }
                     Button {
                         activeSheet = .settings
                     } label: {
@@ -107,6 +114,14 @@ struct LibraryView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                }
+            }
+        }
+        .confirmationDialog("Windows 引擎诊断（选择后退出，重新打开 GameBox）", isPresented: $showingWindowsProbes, titleVisibility: .visible) {
+            ForEach(WindowsProbe.allCases) { probe in
+                Button(probe.title) {
+                    do { try probe.stageAndLaunch() }
+                    catch { importError = error.localizedDescription }
                 }
             }
         }

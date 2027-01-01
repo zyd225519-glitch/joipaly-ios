@@ -1,5 +1,5 @@
 workflows:
-  gamebox-ios-unsigned-v3:
+  gamebox-ios-unsigned-v4:
     name: GameBox iOS (unsigned IPA)
     instance_type: mac_mini_m2
     max_build_duration: 60
@@ -100,6 +100,12 @@ workflows:
             echo "Native engines must only load when selected"
             exit 1
           fi
+          PROBE="$CACHE/unity-15-puzzle-1.0.1.zip"
+          if [ ! -f "$PROBE" ]; then
+            curl -fsSL --retry 3 -o "$PROBE.tmp" https://github.com/airlanggasusanto/15-puzzle-unity/releases/download/v1.0.1/15-puzzle-1.0.1-window-x86_64.zip
+            mv "$PROBE.tmp" "$PROBE"
+          fi
+          python3 tools/stage_windows_probes.py "$PROBE" "$APP"
           mkdir -p dist
           python3 tools/mkipa.py "$APP" -o dist/GameBox.ipa
           python3 tools/mkipa.py --check dist/GameBox.ipa
